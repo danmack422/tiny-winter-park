@@ -2,5 +2,10 @@
   "name": "tiny-winter-park",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "gtfs-realtime-bindings": "^3.0.0"
+  }
 }

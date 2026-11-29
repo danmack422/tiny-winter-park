@@ -1,1 +1,10 @@
-{ "functions": { "api/osm.js": { "maxDuration": 60 } } }
+{
+  "functions": {
+    "api/osm.js": {
+      "maxDuration": 60
+    },
+    "api/den-osm.js": {
+      "maxDuration": 60
+    }
+  }
+}

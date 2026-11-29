@@ -1,3 +1,10 @@
+# Tiny Colorado
+
+Two tiny, live models in one site:
+
+- `/`: **Tiny Winter Park** (below)
+- `/den/`: **Tiny DEN**, Denver International. Live planes from community ADS-B (`/api/aircraft`, refreshed every few seconds), the A Line from RTD's GTFS-realtime feed (`/api/aline`), METAR and ATIS (`/api/den-wx`), and the airport layout from OpenStreetMap (`/api/den-osm`). Runway and taxiway lights come on at night. Add `?demo` for offline demo traffic.
+
 # Tiny Winter Park
 
 A tiny, live 3D model of Winter Park Resort, Colorado, in the spirit of tinysfo.com.
