@@ -13,7 +13,7 @@ export const CONFIG = {
     (z, x, y) => `https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/${z}/${y}/${x}`,
     (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`
   ],
-  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'],
+  overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'],
   trainsUrl: 'https://api-v3.amtraker.com/v3/trains',
   weatherUrl: 'https://api.open-meteo.com/v1/forecast?latitude=39.865&longitude=-105.77&elevation=3200' +
     '&current=temperature_2m,apparent_temperature,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,is_day' +
@@ -106,31 +106,12 @@ export async function loadImagery(maxPx = 4096) {
 const OSM_KEY = 'twp-osm-v2';
 export async function loadOSM() {
   try { const c = JSON.parse(localStorage.getItem(OSM_KEY) || 'null'); if (c && Date.now() - c.t < 864e5) return c.d; } catch (e) {}
+  const save = d => { try { localStorage.setItem(OSM_KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {} return d; };
+  try { return save(await getJSON(CONFIG.api.osm, 40000)); } catch (e) { console.warn('backend osm unavailable, going direct', e.message); }
   const bb = `${B.s},${B.w},${B.n},${B.e}`, base = '39.878,-105.775,39.895,-105.750';
-  const q = `[out:json][timeout:60];(
-    way["aerialway"](${bb});
-    way["piste:type"="downhill"](${bb});
-    way["railway"="rail"](${bb});
-    way["building"](${base});
-    node["amenity"~"restaurant|cafe|bar|pub"]["name"](${bb});
-    node["natural"="peak"]["name"](${bb});
-  );out body geom;`;
-  try {
-    const d = await getJSON(CONFIG.api.osm);
-    try { localStorage.setItem(OSM_KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {}
-    return d;
-  } catch (e) { console.warn('backend osm unavailable, going direct', e.message); }
-  let lastErr;
-  for (const u of CONFIG.overpass) {
-    try {
-      const r = await fetch(u, { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      if (!r.ok) throw new Error('overpass ' + r.status);
-      const d = await r.json();
-      try { localStorage.setItem(OSM_KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {}
-      return d;
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr;
+  const q = `[out:json][timeout:25];(way["aerialway"](${bb});way["piste:type"="downhill"](${bb});way["railway"="rail"](${bb});way["building"](${base});node["amenity"~"restaurant|cafe|bar|pub"]["name"](${bb});node["natural"="peak"]["name"](${bb}););out body geom;`;
+  // ask every mirror at once and keep the first good answer
+  return save(await Promise.any(CONFIG.overpass.map(u => getJSON(u + '?data=' + encodeURIComponent(q), 30000).then(d => { if (!d.elements || !d.elements.length) throw new Error('empty'); return d; }))));
 }
 
 export function parseOSM(d) {
@@ -219,8 +200,9 @@ export async function loadLiftStatus() {
   if (!d || !Array.isArray(d.lifts)) throw new Error('no lift data');
   return d;
 }
-async function getJSON(url) {
-  const r = await fetch(url, { cache: 'no-store' });
+async function getJSON(url, timeout = 20000) {
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), timeout);
+  const r = await fetch(url, { cache: 'no-store', signal: ctl.signal }).finally(() => clearTimeout(t));
   if (!r.ok || !/json/.test(r.headers.get('content-type') || '')) throw new Error(url + ' ' + r.status);
   return r.json();
 }

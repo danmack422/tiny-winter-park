@@ -648,25 +648,22 @@ function demoOSM() {
 }
 
 /* ---------- boot ---------- */
+const withTimeout = (p, ms, fallback) => Promise.race([p, new Promise(r => setTimeout(() => r(fallback), ms))]);
+const note = (msg) => { const n = $('demo'); if (msg) { n.textContent = msg; n.hidden = false; } else n.hidden = true; };
 async function boot() {
   status('Raising the mountain…');
   const demP = (DEMO ? Promise.reject(new Error('demo')) : loadDEM()).catch(e => { console.warn(e); return null; });
   const imgP = (DEMO ? Promise.resolve(null) : loadImagery(MOBILE ? 2048 : 4096)).catch(() => null);
-  const osmP = (DEMO ? Promise.reject(new Error('demo')) : loadOSM()).then(parseOSM).catch(e => { console.warn('OSM failed', e); return null; });
-  let dem = await demP; if (!dem) { dem = fakeDEM(); S.demo = true; }
+  const osmP = (DEMO ? Promise.reject(new Error('demo')) : loadOSM()).then(parseOSM).catch(e => { console.warn('OSM failed', e); S.errors.osm = e.message; return null; });
+  let dem = await withTimeout(demP, 30000, null); if (!dem) { dem = fakeDEM(); S.demo = true; }
   S.dem = dem; S.elev = makeSampler(dem);
-  status('Mapping lifts and runs…');
-  let osm = await osmP; if (!osm || !osm.lifts.length) { osm = demoOSM(); S.demo = true; }
-  const imagery = dem.real ? await imgP : null;
-  status('Planting trees…');
+  status('Painting the snow…');
+  S.imagery = dem.real ? await withTimeout(imgP, 25000, null) : null;
   await new Promise(r => setTimeout(r, 20));
-  buildTerrain(buildSurface(imagery, osm));
-  buildTrees(); buildLifts(osm); buildPistes(osm); buildGroomers(); buildBuildings(osm); buildRail(osm);
+  // show the mountain right away; lifts and runs are added when the map data arrives
+  buildTerrain(buildSurface(S.imagery, { lifts: [], pistes: [], rails: [], buildings: [], pois: [] }));
   S.hl = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: '#d7262b', linewidth: 2 })); S.hl.visible = false; scene.add(S.hl);
-  for (const l of S.lifts) if (l.name && !l.surface) addLabel(l.name, 'lift', l.top.clone().setY(l.top.y + 18), () => selectLift(l)).lift = l;
-  for (const p of osm.pois) { const [x, z] = toXZ(p.lat, p.lon); const y = ground(x, z); addLabel(p.kind === 'peak' ? `${p.name}${p.ele ? ' · ' + Math.round(p.ele * 3.28084).toLocaleString() + ' ft' : ''}` : p.name, p.kind === 'peak' ? 'peak' : 'food', new THREE.Vector3(x, y + 14, z)); }
-  if (S.demo) $('demo').hidden = false;
-  home(false); T = mountainNow(); night = updateSky(new Date()); warmSkiers(); updateHud();
+  home(false); T = mountainNow(); night = updateSky(new Date()); updateHud();
   $('loading').hidden = true;
   requestAnimationFrame(frame);
   // live feeds
@@ -675,6 +672,24 @@ async function boot() {
   const pollLifts = () => loadLiftStatus().then(d => { S.liveLifts = d.lifts; S.trails = d.trails; S.liftSource = d.source; groomFromFeed(); if (S.selected && S.selected.P && !$('card').hidden) renderLiftCard(); }).catch(() => { S.liveLifts = null; });
   pollTrains(); pollWeather(); pollLifts();
   setInterval(pollTrains, 60e3); setInterval(pollWeather, 10 * 60e3); setInterval(pollLifts, 2 * 60e3);
+  // map layer
+  note(S.demo ? 'Demo terrain · live map services unreachable' : 'Loading lifts and runs…');
+  let osm = await osmP;
+  if (!osm || !osm.lifts.length) {
+    if (S.demo) osm = demoOSM();
+    else { buildTrees(); note('Couldn\'t load the lift map right now. Reload to try again.'); return; }
+  }
+  addMapLayer(osm);
+  note(S.demo ? 'Demo terrain · live map services unreachable' : null);
+  pollTrains();
+}
+function addMapLayer(osm) {
+  const t = scene.getObjectByName('terrain'), tex = buildSurface(S.imagery, osm);
+  t.material.map.dispose(); t.material.map = tex; t.material.needsUpdate = true;
+  buildTrees(); buildLifts(osm); buildPistes(osm); buildGroomers(); buildBuildings(osm); buildRail(osm);
+  for (const l of S.lifts) if (l.name && !l.surface) addLabel(l.name, 'lift', l.top.clone().setY(l.top.y + 18), () => selectLift(l)).lift = l;
+  for (const p of osm.pois) { const [x, z] = toXZ(p.lat, p.lon); const y = ground(x, z); addLabel(p.kind === 'peak' ? `${p.name}${p.ele ? ' · ' + Math.round(p.ele * 3.28084).toLocaleString() + ' ft' : ''}` : p.name, p.kind === 'peak' ? 'peak' : 'food', new THREE.Vector3(x, y + 14, z)); }
+  T = mountainNow(); warmSkiers(); groomFromFeed(); updateHud();
 }
 window.__twp = { S, camera, controls, flyTo, selectLift, toggleMenu };
 boot().catch(e => { console.error(e); status('Something went wrong loading the mountain. ' + e.message); });
