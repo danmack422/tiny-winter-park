@@ -1,0 +1,1 @@
+{ "functions": { "api/osm.js": { "maxDuration": 60 } } }
