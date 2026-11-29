@@ -371,13 +371,23 @@ function updateSky() {
   sun.intensity = 2.8 * day * (1 - cover * .55); hemi.intensity = .3 + 1.3 * day;
   const bg = cNight.clone().lerp(cDay, day).lerp(cDusk, dusk * .45); if (cover > .6 && day > .5) bg.lerp(new THREE.Color('#d6dce3'), (cover - .6) * 1.5);
   scene.background.copy(bg); scene.fog.color.copy(bg);
-  const vis = m && m.visib != null ? parseFloat(String(m.visib).replace('+', '')) : 10; scene.fog.near = Math.min(12000, vis * 1600 * .4); scene.fog.far = Math.max(8000, Math.min(30000, vis * 1600 * 2));
+  // real visibility from the METAR (statute miles, "10+" = clear); fog is applied relative to the camera in frame()
+  S.vis = m && m.visib != null ? Math.min(10, parseFloat(String(m.visib).replace('+', '')) || 10) : 10;
+  S.precip = m ? (/SN|SG|PL/.test(m.wx) ? 'snow' : /RA|DZ/.test(m.wx) ? 'rain' : null) : null;
+  $('clouds').style.opacity = S.vis >= 7 ? .25 : S.vis >= 3 ? .6 : 1;
   night = 1 - day;
   if (S.lights) S.lights.forEach(l => l.material.opacity = night);
   glassMat.emissive.set('#ffcf7a').multiplyScalar(night * .45); wallMat.emissive.set('#ffb44a').multiplyScalar(night * .12); carMat.emissive.set('#ffd27a').multiplyScalar(night * .3);
   if (S.tentMat) S.tentMat.emissive.set('#fff0d0').multiplyScalar(night * .5);
   document.body.classList.toggle('night', night > .5);
 }
+
+/* ---------- precipitation ---------- */
+const PN = MOBILE ? 1500 : 3500, precipGeo = new THREE.BufferGeometry(), pp = new Float32Array(PN * 3);
+for (let i = 0; i < PN; i++) { pp[i * 3] = (Math.random() - .5) * 9000; pp[i * 3 + 1] = Math.random() * 2500; pp[i * 3 + 2] = (Math.random() - .5) * 9000; }
+precipGeo.setAttribute('position', new THREE.BufferAttribute(pp, 3));
+const precip = new THREE.Points(precipGeo, new THREE.PointsMaterial({ color: '#ffffff', size: 2, sizeAttenuation: false, transparent: true, depthWrite: false }));
+precip.frustumCulled = false; precip.visible = false; scene.add(precip);
 
 /* ---------- loop ---------- */
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -404,6 +414,17 @@ function frame(now) {
     tr.label.pos.set(tr.pos.x, 16, tr.pos.z);
   }
   if (S.follow) { const p = S.follow.mesh.position, off = camera.position.clone().sub(controls.target); controls.target.lerp(p, Math.min(1, dt * 2.5)); camera.position.copy(controls.target).add(off.setLength(THREE.MathUtils.lerp(off.length(), 1800, Math.min(1, dt)))); }
+  // fog from the real visibility: a clear day leaves the whole airport sharp, haze and fog close in
+  const camD = camera.position.distanceTo(controls.target), vm = (S.vis ?? 10) * 1609;
+  scene.fog.near = camD * .6 + vm * .9; scene.fog.far = camD + vm * 3.2;
+  // falling snow or rain when the METAR reports it
+  precip.visible = !!S.precip;
+  if (S.precip) {
+    const arr = precipGeo.attributes.position.array, fall = S.precip === 'snow' ? 70 : 400;
+    for (let i = 1; i < arr.length; i += 3) { arr[i] -= fall * dt; if (arr[i] < 0) arr[i] += 2500; }
+    precip.position.set(controls.target.x, 0, controls.target.z); precip.material.size = S.precip === 'snow' ? 2.2 : 1.2; precip.material.opacity = S.precip === 'snow' ? .85 : .45;
+    precipGeo.attributes.position.needsUpdate = true;
+  }
   controls.update(); renderer.render(scene, camera); placeLabels();
   requestAnimationFrame(frame);
 }
