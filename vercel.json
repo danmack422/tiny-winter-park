@@ -6,5 +6,6 @@
     "api/den-osm.js": {
       "maxDuration": 60
     }
-  }
+  },
+  "trailingSlash": true
 }
