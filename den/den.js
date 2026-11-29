@@ -65,12 +65,15 @@ async function getJSON(url, timeout = 20000, opts = {}) {
   try { const r = await fetch(url, { cache: 'no-store', signal: ctl.signal, ...opts }); if (!r.ok || !/json/.test(r.headers.get('content-type') || '')) throw new Error(url + ' ' + r.status); return await r.json(); }
   finally { clearTimeout(t); }
 }
+const MIRRORS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const DQ = `[out:json][timeout:50];(way["aeroway"~"^(runway|taxiway|apron|terminal|hangar)$"](39.800,-104.745,39.910,-104.600);relation["aeroway"="apron"](39.800,-104.745,39.910,-104.600);way["building"](39.838,-104.705,39.872,-104.650);way["railway"~"^(rail|light_rail)$"](39.800,-104.745,39.910,-104.600);way["highway"~"^(motorway|trunk|motorway_link)$"](39.800,-104.745,39.910,-104.600););out body geom;`;
 async function loadOSM() {
-  const KEY = 'tinyden-osm-v1';
+  const KEY = 'tinyden-osm-v2';
   try { const c = JSON.parse(localStorage.getItem(KEY) || 'null'); if (c && Date.now() - c.t < 864e5) return c.d; } catch (e) {}
-  const d = await getJSON('/api/den-osm', 45000);
-  try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {}
-  return d;
+  const save = d => { try { localStorage.setItem(KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {} return d; };
+  const ok = d => { if (!d.elements || !d.elements.length) throw new Error('empty'); return d; };
+  // race our cached backend against the public mirrors, first good answer wins
+  return save(await Promise.any([getJSON('/api/den-osm', 60000).then(ok), ...MIRRORS.map(u => getJSON(u + '?data=' + encodeURIComponent(DQ), 60000).then(ok))]));
 }
 function parseOSM(d) {
   const out = { runways: [], taxiways: [], aprons: [], buildings: [], rails: [], roads: [], parking: [], water: [] };
@@ -458,18 +461,23 @@ function demoTraffic() {
 /* ---------- boot ---------- */
 async function boot() {
   status('Laying down runways…');
-  let osm = null;
-  if (!DEMO) { try { osm = parseOSM(await loadOSM()); } catch (e) { console.warn('osm', e); } }
-  if (!osm || !osm.runways.length) { osm = demoOSM(); S.demo = true; }
-  buildGround(paintGround(osm)); buildBuildings(osm); buildLights(osm); runwayLabels(osm); buildRail(osm);
+  const osmP = DEMO ? Promise.resolve(null) : loadOSM().then(parseOSM).catch(e => { console.warn('osm', e); return null; });
+  // prairie + planes right away; the airport layout is painted in when the map data arrives
+  const empty = { runways: [], taxiways: [], aprons: [], buildings: [], rails: [], roads: [], parking: [], water: [] };
+  buildGround(paintGround(empty));
   home(); updateSky(); updateHud(); $('loading').hidden = true;
-  if (S.demo) note(DEMO ? 'Demo airport and traffic' : 'Couldn\'t load the airport map. Reload to try again.');
   requestAnimationFrame(frame);
   const pollAc = () => (DEMO ? Promise.resolve({ ac: demoTraffic() }) : getJSON('/api/aircraft', 9000)).then(d => { S.errors.ac = null; updatePlanes(d.ac, Date.now()); }).catch(e => { S.errors.ac = e.message; });
   const pollTrain = () => (DEMO ? Promise.resolve({ trains: [] }) : getJSON('/api/aline', 12000)).then(d => { S.errors.aline = null; updateTrains((d.trains || []).filter(v => { const [x, z] = toXZ(v.lat, v.lon); return x > WX0 - 4000 && x < WX1 && z > WZ0 && z < WZ1 + 4000; })); }).catch(e => { S.errors.aline = e.message; });
   const pollWx = () => (DEMO ? Promise.resolve(null) : getJSON('/api/den-wx', 12000)).then(d => { S.wx = d; S.errors.wx = null; }).catch(e => { S.errors.wx = e.message; });
   pollAc(); pollTrain(); pollWx();
   setInterval(pollAc, 4000); setInterval(pollTrain, 20000); setInterval(pollWx, 5 * 60e3);
+  note(DEMO ? 'Demo airport and traffic' : 'Laying down runways…');
+  let osm = await osmP;
+  if (!osm || !osm.runways.length) { if (DEMO) osm = demoOSM(); else { note('Couldn\'t load the airport map right now. Reload to try again.'); return; } }
+  const g = scene.getObjectByName('ground'); g.material.map.dispose(); g.material.map = paintGround(osm); g.material.needsUpdate = true;
+  buildBuildings(osm); buildLights(osm); runwayLabels(osm); buildRail(osm); updateSky();
+  note(DEMO ? 'Demo airport and traffic' : null);
 }
 window.__den = { S, camera, controls };
 boot().catch(e => { console.error(e); status('Something went wrong: ' + e.message); });
