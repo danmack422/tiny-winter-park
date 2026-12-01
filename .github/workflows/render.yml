@@ -1,0 +1,88 @@
+name: Render a run
+
+# Starts when a job file under render/jobs/ is added or changed, e.g. render/jobs/cranmer.json:
+#   {"run": "Cranmer", "res": "720x1280", "samples": 10, "fps": 24, "speed": 17}
+# The run is split across 20 machines; the frames are joined into an MP4 and
+# committed to renders/<name>.mp4, which the site serves.
+on:
+  push:
+    branches: [main]
+    paths: ['render/jobs/**']
+  workflow_dispatch:
+    inputs:
+      job:
+        description: Job file name in render/jobs (without .json)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.p.outputs.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 2 }
+      - id: p
+        run: |
+          if [ -n "${{ github.event.inputs.job }}" ]; then f="render/jobs/${{ github.event.inputs.job }}.json";
+          else f=$(git diff --name-only HEAD~1 HEAD -- render/jobs | head -1); fi
+          echo "job file: $f"; test -f "$f"
+          echo "name=$(basename "$f" .json)" >> "$GITHUB_OUTPUT"
+
+  frames:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        chunk: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install Blender (bpy)
+        run: pip install -q "bpy==4.5.17" numpy pillow
+      - name: Render this chunk
+        run: |
+          J=render/jobs/${{ needs.plan.outputs.name }}.json
+          python - "$J" <<'PY'
+          import json, subprocess, sys
+          j = json.load(open(sys.argv[1]))
+          cmd = ['python', 'render/scene.py', '--run', j['run'], '--mode', 'frames', '--chunk', '${{ matrix.chunk }}', '--chunks', '20',
+                 '--out', '/tmp/frames', '--res', j.get('res', '720x1280'), '--samples', str(j.get('samples', 10)),
+                 '--fps', str(j.get('fps', 24)), '--speed', str(j.get('speed', 17))]
+          subprocess.run(cmd, check=True)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frames-${{ matrix.chunk }}
+          path: /tmp/frames/*.jpg
+          retention-days: 3
+
+  video:
+    needs: [plan, frames]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: /tmp/all, pattern: frames-*, merge-multiple: true }
+      - name: Join frames into an MP4
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          N=${{ needs.plan.outputs.name }}
+          FPS=$(python3 -c "import json;print(json.load(open('render/jobs/$N.json')).get('fps',24))")
+          ls /tmp/all | wc -l
+          mkdir -p renders
+          ffmpeg -y -framerate $FPS -pattern_type glob -i '/tmp/all/*.jpg' -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -movflags +faststart renders/$N.mp4
+          ffmpeg -y -i renders/$N.mp4 -vf "select=eq(n\,300)" -vframes 1 renders/$N.jpg
+          ls -la renders
+      - name: Commit the video
+        run: |
+          git config user.name "render-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add renders/
+          git commit -m "Render ${{ needs.plan.outputs.name }} flyover" && git pull --rebase && git push

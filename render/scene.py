@@ -26,6 +26,8 @@ ap.add_argument('--samples', type=int, default=24)
 ap.add_argument('--fps', type=int, default=24)
 ap.add_argument('--speed', type=float, default=17.0, help='metres per second down the run')
 ap.add_argument('--trees', type=float, default=1.0, help='tree density multiplier')
+ap.add_argument('--chunk', type=int, default=-1, help='with --chunks: render only this slice of the run (0-based)')
+ap.add_argument('--chunks', type=int, default=1)
 args = ap.parse_args([a for a in sys.argv[1:] if a != '--'] if '--' not in sys.argv else sys.argv[sys.argv.index('--') + 1:])
 RW, RH = map(int, args.res.split('x'))
 rng = random.Random(7)
@@ -383,7 +385,10 @@ if args.mode == 'stills':
         place(frac * RUN_LEN); sc.render.filepath = f'{OUTDIR}/still_{k + 1}.jpg'
         bpy.ops.render.render(write_still=True); print('wrote', sc.render.filepath, flush=True)
 else:
-    end = args.end or total_frames
-    for fr in range(args.start, min(end, total_frames) + 1):
+    start, end = args.start, args.end or total_frames
+    if args.chunk >= 0:
+        per = -(-total_frames // args.chunks); start = args.chunk * per + 1; end = min(total_frames, (args.chunk + 1) * per)
+    print(f'rendering frames {start}-{end} of {total_frames}', flush=True)
+    for fr in range(start, min(end, total_frames) + 1):
         place((fr - 1) / args.fps * args.speed); sc.render.filepath = f'{OUTDIR}/{fr:05d}.jpg'
         bpy.ops.render.render(write_still=True); print('frame', fr, flush=True)
