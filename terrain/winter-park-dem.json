@@ -1,0 +1,17 @@
+{
+ "bbox": {
+  "s": 39.842,
+  "w": -105.818,
+  "n": 39.902,
+  "e": -105.722
+ },
+ "width": 2734,
+ "height": 2226,
+ "groundMetersPerPixel": 3.0,
+ "dataset": "Digital Elevation Model (DEM) 1 meter",
+ "sources": 4,
+ "min": 2712.216064453125,
+ "max": 3675.271484375,
+ "encoding": "terrarium",
+ "projection": "EPSG:3857"
+}
