@@ -1,0 +1,33 @@
+name: Build map layers
+
+# Forest map from USGS aerial imagery and the lift/run map from OpenStreetMap.
+# Runs when the script changes, or by hand from the Actions tab.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - scripts/build_layers.py
+      - .github/workflows/layers.yml
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq python3-numpy python3-pil
+      - name: Build layers
+        run: /usr/bin/python3 scripts/build_layers.py
+      - name: Commit
+        run: |
+          git config user.name "terrain-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add terrain/
+          git diff --cached --quiet && echo "no change" || (git commit -m "Update forest and lift map layers" && git pull --rebase && git push)
