@@ -301,46 +301,76 @@ for e in osm['elements']:
 # ---------------------------------------------------------------- sky and sun (a clear mid-January morning)
 world = bpy.data.worlds.new('World'); sc.world = world; world.use_nodes = True; wn = world.node_tree.nodes; wl = world.node_tree.links; wn.clear()
 sky = wn.new('ShaderNodeTexSky')
-SUN_EL, SUN_AZ = math.radians(22), math.radians(150)
+SUN_EL, SUN_AZ = math.radians(26), math.radians(160)
 try:
-    sky.sky_type = 'NISHITA'; sky.sun_disc = False; sky.sun_elevation = SUN_EL; sky.sun_rotation = math.pi / 2 - SUN_AZ + math.pi; sky.altitude = 3000; sky.air_density = 1.6; sky.dust_density = .15; sky.ozone_density = 2.0
+    sky.sky_type = 'NISHITA'; sky.sun_disc = False; sky.sun_elevation = SUN_EL; sky.sun_rotation = math.pi / 2 - SUN_AZ + math.pi; sky.altitude = 3000; sky.air_density = 2.2; sky.dust_density = .05; sky.ozone_density = 3.0
 except Exception as ex: print('sky', ex)
-bg = wn.new('ShaderNodeBackground'); bg.inputs['Strength'].default_value = .35
-wo = wn.new('ShaderNodeOutputWorld'); wl.new(sky.outputs['Color'], bg.inputs['Color']); wl.new(bg.outputs['Background'], wo.inputs['Surface'])
+bg = wn.new('ShaderNodeBackground'); bg.inputs['Strength'].default_value = .5
+wo = wn.new('ShaderNodeOutputWorld'); wl.new(sky.outputs['Color'], bg.inputs['Color'])
+# what the camera sees: a clear high-altitude winter sky, deep blue overhead fading to pale at the horizon;
+# everything else (lighting, reflections) still comes from the physical sky
+tcw = wn.new('ShaderNodeTexCoord'); sepw = wn.new('ShaderNodeSeparateXYZ'); wl.new(tcw.outputs['Generated'], sepw.inputs['Vector'])
+grad = wn.new('ShaderNodeValToRGB'); grad.color_ramp.elements[0].position = 0.0; grad.color_ramp.elements[1].position = .55
+grad.color_ramp.elements[0].color = (.78, .84, .92, 1); grad.color_ramp.elements[1].color = (.16, .34, .72, 1)
+cl = wn.new('ShaderNodeMath'); cl.operation = 'MAXIMUM'; cl.inputs[1].default_value = 0; wl.new(sepw.outputs['Z'], cl.inputs[0]); wl.new(cl.outputs['Value'], grad.inputs['Fac'])
+bgc = wn.new('ShaderNodeBackground'); bgc.inputs['Strength'].default_value = 1.0; wl.new(grad.outputs['Color'], bgc.inputs['Color'])
+lp = wn.new('ShaderNodeLightPath'); mixw = wn.new('ShaderNodeMixShader')
+wl.new(lp.outputs['Is Camera Ray'], mixw.inputs['Fac']); wl.new(bg.outputs['Background'], mixw.inputs[1]); wl.new(bgc.outputs['Background'], mixw.inputs[2])
+wl.new(mixw.outputs['Shader'], wo.inputs['Surface'])
 sun_d = bpy.data.lights.new('Sun', 'SUN'); sun_d.energy = 4.2; sun_d.angle = math.radians(.6); sun_d.color = (1, .96, .9)
 sun = bpy.data.objects.new('Sun', sun_d); sc.collection.objects.link(sun)
 d = Vector((math.sin(SUN_AZ) * math.cos(SUN_EL), math.cos(SUN_AZ) * math.cos(SUN_EL), math.sin(SUN_EL)))
 sun.rotation_euler = d.to_track_quat('Z', 'Y').to_euler()
 
 # ---------------------------------------------------------------- camera along the run
-cam_d = bpy.data.cameras.new('Cam'); cam_d.lens = 22; cam_d.clip_start = .3; cam_d.clip_end = 40000
+cam_d = bpy.data.cameras.new('Cam'); cam_d.lens = 20; cam_d.clip_start = .3; cam_d.clip_end = 40000
 cam = bpy.data.objects.new('Cam', cam_d); sc.collection.objects.link(cam); sc.camera = cam
 cum = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(R, axis=0), axis=1))])
 def at(s):
     s = min(max(s, 0), cum[-1]); i = min(np.searchsorted(cum, s), len(R) - 1); i = max(i, 1)
     f = (s - cum[i - 1]) / max(1e-6, cum[i] - cum[i - 1]); return R[i - 1] + (R[i] - R[i - 1]) * f
+_bias = {}
+def edge_bias(s, trees_near):
+    # smoothed lean toward whichever side has forest close by (up to 11 m off the line)
+    k = int(s // 20)
+    if k not in _bias:
+        _bias[k] = 6 * (trees_near(1) - trees_near(-1))  # the tree-free corridor is ~16 m each side
+    a = _bias[k]; b = _bias.get(k + 1) if (k + 1) in _bias else a
+    f = (s % 20) / 20
+    return a * (1 - f) + b * f
 def cam_pose(s):
     """Skier-eye view with a slow carve; starts higher like a tee-box view and settles down."""
     p = at(s); a = at(s + 6); tan = (a - p) / max(1e-6, np.linalg.norm(a - p)); side = np.array([-tan[1], tan[0]])
-    carve = math.sin(s / 48) * 6 * min(1, s / 120)
-    x, y = p + side * carve
-    rise = 1.9 + 30 * math.exp(-s / 70)
+    carve = math.sin(s / 48) * 3.5 * min(1, s / 120)
+    # ride the edge of the run nearer the trees, so spruce stream past close to the lens
+    def trees_near(sign):
+        q = p + side * sign * 22; c, r = q[0] / GM, -q[1] / GM
+        return FOREST[int(min(max(r, 0), H - 1)), int(min(max(c, 0), W - 1))] * (1 - CLEAR[int(min(max(r, 0), H - 1)), int(min(max(c, 0), W - 1))])
+    bias = edge_bias(s, trees_near)
+    x, y = p + side * (carve + bias)
+    rise = 1.6 + 30 * math.exp(-s / 70)
     z = max(z_at_xy(x, y), z_at_xy(*(p + tan * 8))) + rise
-    look = at(s + 85); lz = z_at_xy(*look) + 3.0 + 12 * math.exp(-s / 70)
+    look = at(s + 70); lz = z_at_xy(*look) + 4.5 + 12 * math.exp(-s / 70)
     return Vector((x, y, z)), Vector((look[0], look[1], lz))
 def place(s):
     pos, look = cam_pose(s); cam.location = pos
     cam.rotation_euler = (look - pos).to_track_quat('-Z', 'Y').to_euler()
 
-# compositing: distance haze from the mist pass
-sc.view_layers[0].use_pass_mist = True
-world.mist_settings.start = 250; world.mist_settings.depth = 7000; world.mist_settings.falloff = 'QUADRATIC'
-sc.use_nodes = True; ct = sc.node_tree; ct.nodes.clear()
-rl = ct.nodes.new('CompositorNodeRLayers'); comp = ct.nodes.new('CompositorNodeComposite')
-mixn = ct.nodes.new('CompositorNodeMixRGB'); mixn.inputs[2].default_value = (.70, .78, .90, 1)
-mp = ct.nodes.new('CompositorNodeMath'); mp.operation = 'MULTIPLY'; mp.inputs[1].default_value = .55
-ct.links.new(rl.outputs['Mist'], mp.inputs[0]); ct.links.new(mp.outputs[0], mixn.inputs['Fac'])
-ct.links.new(rl.outputs['Image'], mixn.inputs[1]); ct.links.new(mixn.outputs['Image'], comp.inputs['Image'])
+# distance haze, applied in each material for camera rays only so the sky keeps its colour
+HAZE = (.74, .82, .93)
+def add_haze(mat, amount=.62, dist=6500.0):
+    nt = mat.node_tree; N = nt.nodes; L = nt.links
+    out = next(n for n in N if n.type == 'OUTPUT_MATERIAL'); src = out.inputs['Surface'].links[0].from_socket
+    lp = N.new('ShaderNodeLightPath')
+    k = N.new('ShaderNodeMath'); k.operation = 'DIVIDE'; k.inputs[1].default_value = -dist; L.new(lp.outputs['Ray Length'], k.inputs[0])
+    ex = N.new('ShaderNodeMath'); ex.operation = 'EXPONENT'; L.new(k.outputs['Value'], ex.inputs[0])
+    inv = N.new('ShaderNodeMath'); inv.operation = 'SUBTRACT'; inv.inputs[0].default_value = 1; L.new(ex.outputs['Value'], inv.inputs[1])
+    amt = N.new('ShaderNodeMath'); amt.operation = 'MULTIPLY'; amt.inputs[1].default_value = amount; L.new(inv.outputs['Value'], amt.inputs[0])
+    cam = N.new('ShaderNodeMath'); cam.operation = 'MULTIPLY'; L.new(amt.outputs['Value'], cam.inputs[0]); L.new(lp.outputs['Is Camera Ray'], cam.inputs[1])
+    em = N.new('ShaderNodeEmission'); em.inputs['Color'].default_value = (*HAZE, 1); em.inputs['Strength'].default_value = 1.0
+    mix = N.new('ShaderNodeMixShader'); L.new(cam.outputs['Value'], mix.inputs['Fac']); L.new(src, mix.inputs[1]); L.new(em.outputs['Emission'], mix.inputs[2])
+    L.new(mix.outputs['Shader'], out.inputs['Surface'])
+for m_ in bpy.data.materials: add_haze(m_)
 
 OUTDIR = args.out if os.path.isabs(args.out) else f'{ROOT}/{args.out}'
 os.makedirs(OUTDIR, exist_ok=True)
