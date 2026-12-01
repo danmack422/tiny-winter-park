@@ -11,6 +11,7 @@
 <style>
 :root{--ink:#14202f;--mut:#5b6879;--card:rgba(255,255,255,.96);--red:#d7262b}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 html,body{margin:0;height:100%;overflow:hidden;background:#dfe7f0;font:15px/1.45 Inter,system-ui,-apple-system,sans-serif;color:var(--ink);-webkit-tap-highlight-color:transparent}
 #stage{position:fixed;inset:0}
 #stage canvas{display:block;touch-action:none}
@@ -32,8 +33,26 @@ body.night .lbl{color:#eef3fb;text-shadow:0 0 2px #0b1330,0 0 3px #0b1330,0 0 4p
 .pill{position:fixed;z-index:3;background:var(--card);border:0;border-radius:14px;box-shadow:0 2px 14px rgba(20,32,47,.16);color:var(--ink);font:600 16px Inter,system-ui,sans-serif}
 #menuBtn{top:max(14px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));height:48px;padding:0 18px;display:flex;gap:10px;align-items:center;cursor:pointer}
 #menuBtn svg{width:9px}
-#hud{top:max(14px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));padding:9px 14px;font-size:13px;font-weight:500;color:var(--mut);max-width:60vw}
-#hud b{color:var(--ink)}
+#hud{top:max(14px,env(safe-area-inset-top));right:max(14px,env(safe-area-inset-right));padding:12px 14px;min-width:170px;background:rgba(52,60,74,.72);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);color:#fff;box-shadow:0 4px 20px rgba(10,20,40,.25)}
+#hud .now{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#dfe6ef;margin-bottom:4px}
+#hud .tr{display:flex;align-items:center;gap:12px;padding:2px 0}#hud .tr b{font-size:28px;font-weight:600;line-height:1.1;min-width:62px}#hud .tr span{font-size:12px;line-height:1.25;color:#dfe6ef}
+#hud .sub{font-size:12px;color:#c9d3e0;margin-top:4px}
+#runs{position:fixed;z-index:5;top:max(14px,env(safe-area-inset-top));left:max(14px,env(safe-area-inset-left));bottom:max(18px,env(safe-area-inset-bottom));width:min(360px,calc(100vw - 28px));background:rgba(52,60,74,.8);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:#fff;border-radius:22px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 8px 40px rgba(10,20,40,.3)}
+#runs header{padding:18px 18px 10px;border-bottom:1px solid rgba(255,255,255,.12)}#runs h2{margin:0;font-size:26px;font-weight:800}#runs .sub2{color:#cdd6e2;font-size:14px;margin:2px 0 10px}
+#runs .hd{display:flex;justify-content:space-between;font-size:12px;font-weight:700;letter-spacing:.08em;color:#cdd6e2;text-transform:uppercase}
+#runSearch{width:100%;margin-top:10px;font:16px Inter,system-ui,sans-serif;padding:10px 12px;border-radius:12px;border:0;background:rgba(255,255,255,.14);color:#fff}#runSearch::placeholder{color:#cdd6e2}
+#runsList{overflow-y:auto;padding:6px 8px 12px;flex:1}
+.run{display:flex;gap:12px;align-items:center;width:100%;min-height:56px;padding:8px 10px;border:0;border-radius:14px;background:none;color:#fff;text-align:left;font:inherit;cursor:pointer}
+.run.on,.run:hover{background:rgba(255,255,255,.14)}.run b{display:block;font-size:17px;font-weight:600}.run small{display:block;font-size:13px;color:#cdd6e2}
+.run .di{flex:none;background:#fff;border-radius:50%;padding:2px;box-sizing:content-box}
+#runsClose{position:absolute;right:10px;top:10px;width:44px;height:44px;border:0;background:none;color:#fff;font-size:26px;cursor:pointer}
+#card h2 .di{vertical-align:-3px}
+.cta{margin-top:14px;width:100%;min-height:48px;border:0;border-radius:12px;background:#d7262b;color:#fff;font:700 16px Inter,system-ui,sans-serif;cursor:pointer}
+#flyHud{position:fixed;z-index:6;left:50%;transform:translateX(-50%);bottom:max(18px,env(safe-area-inset-bottom));width:min(520px,calc(100vw - 28px));background:rgba(52,60,74,.78);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-radius:20px;color:#fff;padding:12px 18px 14px}
+#flyHud .row3{display:grid;grid-template-columns:1fr 1fr auto;gap:14px;align-items:center}#flyHud b{display:block;font-size:30px;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums}#flyHud small{font-size:11px;font-weight:700;letter-spacing:.08em;color:#cdd6e2}
+#flyName{font-size:14px;font-weight:700;margin-bottom:6px}#flyTrack{height:3px;background:rgba(255,255,255,.2);border-radius:2px;margin-top:10px}#flyBar{height:3px;width:0;background:#fff;border-radius:2px}
+#flyExit{min-width:64px;min-height:44px;border:0;border-radius:12px;background:rgba(255,255,255,.16);color:#fff;font:700 15px Inter,system-ui,sans-serif;cursor:pointer}
+body.flying #clouds,body.flying #demo,body.flying #card,body.flying #labels,body.flying .tools,body.flying #hud,body.flying #menuBtn{display:none}
 .tools{position:fixed;z-index:3;right:max(14px,env(safe-area-inset-right));bottom:max(18px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:8px}
 .tools button{position:static;width:48px;height:48px;font-size:13px;cursor:pointer}
 .tools button[aria-pressed=false]{opacity:.55}
@@ -70,6 +89,7 @@ button:focus-visible{outline:3px solid #2c6be0;outline-offset:2px}
 <button class="pill" id="menuBtn" aria-expanded="false" aria-controls="menu">Menu <svg viewBox="0 0 8 14" aria-hidden="true"><path d="M1 1l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2"/></svg></button>
 <div class="pill" id="hud">Loading…</div>
 <div class="tools">
+  <button class="pill" id="runsBtn" aria-expanded="false" aria-controls="runs" hidden>Runs</button>
   <button class="pill" id="homeBtn" aria-label="Back to the whole mountain">Home</button>
   <button class="pill" id="lblBtn" aria-pressed="true" aria-label="Show labels">Aa</button>
   <button class="pill" id="snowBtn" aria-pressed="true" aria-label="Show falling snow">Snow</button>
@@ -80,6 +100,17 @@ button:focus-visible{outline:3px solid #2c6be0;outline-offset:2px}
   <p class="intro">A tiny, live Winter Park, Colorado. Real terrain, real lifts and runs, the ski train through the Moffat Tunnel, and the mountain's weather right now. Tap a lift to see it.</p>
   <div id="menuBody"></div>
 </aside>
+<aside id="runs" hidden aria-label="Runs">
+  <header><h2>Winter Park</h2><p class="sub2">Fraser Valley · Colorado</p><div class="hd"><span>Runs</span><span id="runsCount"></span></div>
+  <input id="runSearch" type="search" placeholder="Find a run" aria-label="Find a run"></header>
+  <button id="runsClose" aria-label="Close runs">×</button>
+  <div id="runsList"></div>
+</aside>
+<div id="flyHud" hidden>
+  <div id="flyName"></div>
+  <div class="row3"><div><b id="flyAlt">–</b><small>ALTITUDE</small></div><div><b id="flyDist">0 ft</b><small>DISTANCE</small></div><button id="flyExit">Exit</button></div>
+  <div id="flyTrack"><div id="flyBar"></div></div>
+</div>
 <div id="card" hidden aria-live="polite"></div>
 <div id="demo" hidden>Demo terrain · live map services unreachable</div>
 <div id="loading">Loading…</div>

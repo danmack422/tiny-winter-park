@@ -109,12 +109,20 @@ function buildSurface(imagery, osm) {
   const mdata = sc.getImageData(0, 0, W, Hh).data;
   S.forestAt = (x, z) => { const [u, v] = xzFrac(x, z); if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0; return mdata[(((v * Hh) | 0) * W + ((u * W) | 0)) * 4 + 3] / 255; };
 
+  // steep ground holds less snow: a 0..1 rock amount per elevation cell
+  const D = S.dem, rock = new Float32Array(D.W * D.H), cell = WORLD.w / D.W;
+  for (let j = 1; j < D.H - 1; j++) for (let i = 1; i < D.W - 1; i++) {
+    const gx = (D.h[j * D.W + i + 1] - D.h[j * D.W + i - 1]) / (2 * cell), gz = (D.h[(j + 1) * D.W + i] - D.h[(j - 1) * D.W + i]) / (2 * cell);
+    const deg = Math.atan(Math.hypot(gx, gz)) * 57.3; rock[j * D.W + i] = Math.max(0, Math.min(.85, (deg - 36) / 14));
+  }
   // paint the winter surface
   const tex = document.createElement('canvas'); tex.width = W; tex.height = Hh;
   const tc = tex.getContext('2d'); const td = tc.createImageData(W, Hh);
   for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) {
     const k = j * W + i, a = mdata[k * 4 + 3] / 255, n = hash(k) * .12 - .06;
-    const sr = 246, sg = 249, sb = 253;                 // snow
+    let sr = 246, sg = 249, sb = 253;                   // snow
+    const rk = rock[Math.min(S.dem.H - 1, (j / Hh * S.dem.H) | 0) * S.dem.W + Math.min(S.dem.W - 1, (i / W * S.dem.W) | 0)];
+    if (rk > 0) { const n2 = hash(k * 7) * 30; sr += (128 + n2 - sr) * rk; sg += (122 + n2 - sg) * rk; sb += (116 + n2 - sb) * rk; } // wind-scoured rock
     const fr = 34 + n * 120, fg = 72 + n * 150, fb = 52 + n * 100; // spruce
     td.data[k * 4] = sr + (fr - sr) * a; td.data[k * 4 + 1] = sg + (fg - sg) * a; td.data[k * 4 + 2] = sb + (fb - sb) * a; td.data[k * 4 + 3] = 255;
   }
@@ -463,7 +471,7 @@ function updateSky(now) {
   if (cloud > .6 && day > .5) bg.lerp(new THREE.Color('#d6dce3'), (cloud - .6) * 1.5);
   scene.background.copy(bg); scene.fog.color.copy(bg);
   const fogNear = S.weather && [45, 48].includes(S.weather.code) ? 1500 : isSnowCode(S.weather?.code) ? 4000 : 7000;
-  scene.fog.near = fogNear; scene.fog.far = fogNear + 10000;
+  scene.fog.near = S.flight ? 900 : fogNear; scene.fog.far = S.flight ? 7000 : fogNear + 10000;
   const night = 1 - day;
   if (S.windowMat) S.windowMat.emissive.set('#ffb44a').multiplyScalar(night * .55);
   carMat.emissive.set('#ffd27a').multiplyScalar(night * .35);
@@ -565,7 +573,7 @@ function frame(now) {
     }
     snow.position.set(tx, ty, tz); snowGeo.attributes.position.needsUpdate = true;
   }
-  controls.update();
+  if (S.flight) flightStep(dt); else controls.update();
   renderer.render(scene, camera);
   placeLabels();
   requestAnimationFrame(frame);
@@ -584,14 +592,115 @@ function warmSkiers() {
   for (const l of S.lifts) if (liftOpen(l, T)) l.spin = 1;
 }
 
+/* ---------- runs: list, highlight, fly-through ---------- */
+const DIFF = { novice: ['Easier', '#2b9a57', 'circle', 0], easy: ['Easier', '#2b9a57', 'circle', 0], intermediate: ['More difficult', '#2c6be0', 'square', 1], advanced: ['Most difficult', '#111827', 'diamond', 2], expert: ['Experts only', '#111827', 'double', 3], freeride: ['Freeride', '#d38b1d', 'diamond', 4], extreme: ['Extreme', '#d7262b', 'double', 4] };
+const diffOf = d => DIFF[d] || DIFF.intermediate;
+const diffIcon = (d, size = 22) => {
+  const [, col, shape] = diffOf(d), s = size, h = s / 2;
+  const inner = shape === 'circle' ? `<circle cx="${h}" cy="${h}" r="${h * .62}" fill="${col}"/>` : shape === 'square' ? `<rect x="${s * .2}" y="${s * .2}" width="${s * .6}" height="${s * .6}" fill="${col}"/>`
+    : shape === 'diamond' ? `<rect x="${s * .27}" y="${s * .27}" width="${s * .46}" height="${s * .46}" fill="${col}" transform="rotate(45 ${h} ${h})"/>` : `<rect x="${s * .08}" y="${s * .32}" width="${s * .34}" height="${s * .34}" fill="${col}" transform="rotate(45 ${s * .25} ${h})"/><rect x="${s * .58}" y="${s * .32}" width="${s * .34}" height="${s * .34}" fill="${col}" transform="rotate(45 ${s * .75} ${h})"/>`;
+  return `<svg class="di" width="${s}" height="${s}" viewBox="0 0 ${s} ${s}" aria-hidden="true">${inner}</svg>`;
+};
+function buildRuns() {
+  // one entry per named run: its longest mapped stretch
+  const by = new Map();
+  for (const p of S.pistes) { if (!p.name) continue; const k = p.name.toLowerCase(); if (!by.has(k) || by.get(k).len < p.len) by.set(k, p); }
+  S.runs = [...by.values()].map(p => ({ p, name: p.name, diff: p.diff, len: p.len, startFt: elevFt(p.P[0].y - 1.2), endFt: elevFt(p.P[p.P.length - 1].y - 1.2) }))
+    .sort((a, b) => diffOf(a.diff)[3] - diffOf(b.diff)[3] || a.name.localeCompare(b.name));
+  $('runsBtn').hidden = !S.runs.length;
+}
+const liveRun = r => S.trails ? S.trails.find(t => (t.name || '').toLowerCase() === r.name.toLowerCase()) : null;
+const miles = m => m * 3.28084 >= 5280 * .19 ? (m / 1609.34).toFixed(1) + ' mi' : Math.round(m * 3.28084).toLocaleString() + ' ft';
+function renderRuns() {
+  const q = ($('runSearch').value || '').toLowerCase();
+  const list = S.runs.filter(r => !q || r.name.toLowerCase().includes(q));
+  $('runsCount').textContent = S.runs.length;
+  $('runsList').innerHTML = list.map(r => {
+    const lv = liveRun(r), st = lv ? (lv.status === 'open' ? (lv.groomed ? 'Open · groomed' : 'Open') : esc(lv.status ? lv.status[0].toUpperCase() + lv.status.slice(1) : '')) : '';
+    return `<button class="run${S.runSel === r ? ' on' : ''}" data-run="${esc(r.name)}">${diffIcon(r.diff)}<span><b>${esc(r.name)}</b><small>${diffOf(r.diff)[0]} · starts at ${r.startFt.toLocaleString()} ft${st ? ' · ' + st : ''}</small></span></button>`;
+  }).join('') || '<p class="fine">No runs match.</p>';
+  $('runsList').querySelectorAll('[data-run]').forEach(b => b.onclick = () => { selectRun(S.runs.find(r => r.name === b.dataset.run)); if (MOBILE) toggleRuns(false); });
+}
+function toggleRuns(open) { $('runs').hidden = !open; $('runsBtn').setAttribute('aria-expanded', open); if (open) { toggleMenu(false); renderRuns(); } }
+function runCurve(r, lift) {
+  const pts = r.p.P.filter((_, i, a) => i % 3 === 0 || i === a.length - 1).map(v => new THREE.Vector3(v.x, ground(v.x, v.z) + lift, v.z));
+  return new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+}
+function selectRun(r) {
+  if (!r) return;
+  S.runSel = r; S.selected = null; S.hl.visible = false;
+  if (S.runMesh) { scene.remove(S.runMesh); S.runMesh.geometry.dispose(); }
+  const curve = runCurve(r, 3);
+  S.runMesh = new THREE.Mesh(new THREE.TubeGeometry(curve, Math.min(600, Math.ceil(r.len / 8)), 6, 6, false), new THREE.MeshBasicMaterial({ color: '#d7262b' }));
+  scene.add(S.runMesh);
+  const mid = r.p.P[(r.p.P.length / 2) | 0]; flyTo(mid, Math.min(5200, Math.max(1600, r.len * 1.5)));
+  const lv = liveRun(r), drop = r.startFt - r.endFt;
+  openCard(`<h2>${diffIcon(r.diff, 20)} ${esc(r.name)}</h2><p class="sub">${diffOf(r.diff)[0]}${lv ? ` · ${esc(lv.status)}${lv.groomed ? ', groomed' : ''} <span class="tag">live</span>` : ''}</p>
+   <dl><dt>Starts at</dt><dd>${r.startFt.toLocaleString()} ft</dd><dt>Vertical</dt><dd>${drop.toLocaleString()} ft</dd><dt>Length</dt><dd>${miles(r.len)}</dd></dl>
+   <button class="cta" id="flyRun">Fly this run</button>`);
+  $('flyRun').onclick = () => startFlight(r);
+  if (!$('runs').hidden) renderRuns();
+}
+function startFlight(r) {
+  closeCard(); toggleRuns(false); toggleMenu(false);
+  const curve = runCurve(r, 0), len = curve.getLength();
+  S.flight = { r, curve, len, s: 0, phase: 'in', t: 0, from: camera.position.clone(), fromT: controls.target.clone(), labels: S.labelsOn };
+  S.labelsOn = false; controls.enabled = false; camera.near = .5; camera.updateProjectionMatrix(); if (S.runMesh) S.runMesh.visible = false;
+  document.body.classList.add('flying'); $('flyName').textContent = r.name; $('flyHud').hidden = false;
+}
+function endFlight() {
+  const f = S.flight; if (!f) return; S.flight = null;
+  S.labelsOn = f.labels; controls.enabled = true; camera.near = 20; camera.updateProjectionMatrix();
+  document.body.classList.remove('flying'); $('flyHud').hidden = true;
+  const end = f.curve.getPointAt(1); controls.target.copy(end);
+  camera.position.copy(end).add(new THREE.Vector3(600, 900, -900));
+  selectRun(f.r);
+}
+const fv = new THREE.Vector3(), fl = new THREE.Vector3(), fside = new THREE.Vector3();
+function flightStep(dt) {
+  const f = S.flight, start = f.curve.getPointAt(0), dir0 = f.curve.getTangentAt(0).setY(0).normalize();
+  // the tee shot: sweep from wherever the camera is to high above and behind the top of the run
+  const intro = start.clone().addScaledVector(dir0, -260).setY(start.y + 220);
+  if (f.phase === 'in') {
+    f.t += dt / 2.6; const e = f.t * f.t * (3 - 2 * f.t);
+    camera.position.lerpVectors(f.from, intro, Math.min(1, e)); fl.lerpVectors(f.fromT, start, Math.min(1, e)); camera.lookAt(fl);
+    if (f.t >= 1) { f.phase = 'run'; f.t = 0; }
+    return;
+  }
+  // the run: ease in, cruise, ease out, dropping from the tee view to skier height over the first stretch
+  const cruise = 30, v = cruise * Math.min(1, .25 + f.s / 120) * Math.min(1, .35 + (f.len - f.s) / 160);
+  f.s = Math.min(f.len, f.s + v * dt);
+  const u = f.s / f.len, pos = f.curve.getPointAt(u, fv), tan = f.curve.getTangentAt(u);
+  fside.set(-tan.z, 0, tan.x).normalize();
+  const carve = Math.sin(f.s / 55) * 7 * Math.min(1, f.s / 200);
+  const x = pos.x + fside.x * carve, z = pos.z + fside.z * carve;
+  const drop = Math.exp(-f.s / 75), h = 8 + 210 * drop;
+  const gy = Math.max(ground(x, z), ground(x + tan.x * 15, z + tan.z * 15));
+  const back = 260 * drop;
+  if (S.snowOn && snow.visible) snow.position.set(x, gy, z);
+  camera.position.set(x - tan.x * back, gy + h, z - tan.z * back);
+  const ahead = f.curve.getPointAt(Math.min(1, u + 70 / f.len), fl); ahead.y = ground(ahead.x, ahead.z) + 2;
+  camera.lookAt(ahead.lerp(pos, drop * .6));
+  $('flyAlt').textContent = Math.round((ground(x, z) / EX + BASE_E) * 3.28084).toLocaleString() + ' ft';
+  $('flyDist').textContent = miles(f.s);
+  $('flyBar').style.width = (u * 100).toFixed(1) + '%';
+  if (f.s >= f.len) { f.phase = 'done'; f.t += dt; }
+  if (f.phase === 'done' && f.t > .8) endFlight();
+}
+$('runsBtn').onclick = () => toggleRuns($('runs').hidden);
+$('runsClose').onclick = () => toggleRuns(false);
+$('runSearch').oninput = renderRuns;
+$('flyExit').onclick = endFlight;
+
 /* ---------- HUD + menu ---------- */
 function updateHud() {
   const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const open = S.lifts.filter(l => l.spin > .5).length;
-  const w = S.weather;
-  $('hud').innerHTML = `<b>${DAYS[T.wd]} ${fmtH(T.h)}</b> MT · ${open}/${S.lifts.length} lifts${w ? ` · ${Math.round(w.temp)}°F ${esc(WX[w.code] || '')}` : ''}`;
+  const w = S.weather, deg = v => v == null ? '–' : Math.round(v) + '°';
+  $('hud').innerHTML = `<div class="now">Now · ${esc(w ? (WX[w.code] || '') : 'Loading')}</div>
+   ${w ? `<div class="tr"><b>${deg(w.baseTemp)}</b><span>Base<br>9,000 ft</span></div><div class="tr"><b>${deg(w.temp)}</b><span>Summit<br>12,060 ft</span></div>` : ''}
+   <div class="sub">${DAYS[T.wd]} ${fmtH(T.h)} · ${open}/${S.lifts.length} lifts</div>`;
   if (!$('menu').hidden) renderMenu();
-  if (S.selected && S.selected.P && !$('card').hidden) { const el = $('card').querySelector('[data-riding]'); }
 }
 function renderMenu() {
   const w = S.weather, trains = [...S.trains.values()];
@@ -641,7 +750,7 @@ function demoOSM() {
   for (const l of lifts) for (let k = 0; k < 3; k++) {
     const [la, lo] = l.pts[1], [lb, lob] = l.pts[0], pts = [];
     for (let t = 0; t <= 1.0001; t += .1) pts.push([la + (lb - la) * t + Math.sin(t * 3.1) * .0025 * (k - 1), lo + (lob - lo) * t + Math.sin(t * 3.1 + k) * .004 * (k - 1)]);
-    pistes.push({ id: pistes.length, name: '', diff: ['easy', 'intermediate', 'advanced'][k], area: false, pts });
+    pistes.push({ id: pistes.length, name: ['Cranmer', 'Lower Hughes', 'Outhouse', 'Village Way', 'Bradley\'s Plunge', 'Derailer', 'Allen Phipps', 'Mulligan\'s Mile', 'Hughes', 'Stagecoach', 'Jabberwocky', 'Riflesight Notch', 'Cheshire Cat', 'Lonesome Whistle', 'Parsenn\'s Park', 'Bellmar', 'Butler', 'Cranmer Cutoff', 'Gandy Dancer', 'Sleeper', 'Topper'][pistes.length % 21], diff: ['easy', 'intermediate', 'advanced'][k], area: false, pts });
   }
   const rails = [{ id: 1, nodes: [1, 2], tunnel: false, pts: [toLL(...f(.95, .9)), toLL(...f(.55, .88))] }, { id: 2, nodes: [2, 3], tunnel: false, pts: [toLL(...f(.55, .88)), toLL(...f(.40, .87))] }, { id: 3, nodes: [3, 4], tunnel: true, pts: [toLL(...f(.40, .87)), toLL(...f(.0, .9))] }];
   const buildings = []; for (let i = 0; i < 40; i++) { const [cx, cz] = f(.44 + rnd() * .12, .84 + rnd() * .05), s = 14 + rnd() * 20; buildings.push({ pts: [[cx - s, cz - s], [cx + s, cz - s], [cx + s, cz + s], [cx - s, cz + s], [cx - s, cz - s]].map(p => toLL(...p)), levels: 2 + (rnd() * 3 | 0) }); }
@@ -670,7 +779,7 @@ async function boot() {
   // live feeds
   const pollTrains = () => loadTrains().then(l => { S.errors.trains = null; updateTrains(l); }).catch(e => { S.errors.trains = e.message; });
   const pollWeather = () => loadWeather().then(w => { S.weather = w; S.errors.weather = null; }).catch(e => { S.errors.weather = e.message; });
-  const pollLifts = () => loadLiftStatus().then(d => { S.liveLifts = d.lifts; S.trails = d.trails; S.liftSource = d.source; groomFromFeed(); if (S.selected && S.selected.P && !$('card').hidden) renderLiftCard(); }).catch(() => { S.liveLifts = null; });
+  const pollLifts = () => loadLiftStatus().then(d => { S.liveLifts = d.lifts; S.trails = d.trails; S.liftSource = d.source; groomFromFeed(); if (S.selected && S.selected.P && !$('card').hidden) renderLiftCard(); if (!$('runs').hidden) renderRuns(); }).catch(() => { S.liveLifts = null; });
   pollTrains(); pollWeather(); pollLifts();
   setInterval(pollTrains, 60e3); setInterval(pollWeather, 10 * 60e3); setInterval(pollLifts, 2 * 60e3);
   // map layer
@@ -690,7 +799,8 @@ function addMapLayer(osm) {
   buildTrees(); buildLifts(osm); buildPistes(osm); buildGroomers(); buildBuildings(osm); buildRail(osm);
   for (const l of S.lifts) if (l.name && !l.surface) addLabel(l.name, 'lift', l.top.clone().setY(l.top.y + 18), () => selectLift(l)).lift = l;
   for (const p of osm.pois) { const [x, z] = toXZ(p.lat, p.lon); const y = ground(x, z); addLabel(p.kind === 'peak' ? `${p.name}${p.ele ? ' · ' + Math.round(p.ele * 3.28084).toLocaleString() + ' ft' : ''}` : p.name, p.kind === 'peak' ? 'peak' : 'food', new THREE.Vector3(x, y + 14, z)); }
+  buildRuns();
   T = mountainNow(); warmSkiers(); groomFromFeed(); updateHud();
 }
-window.__twp = { S, camera, controls, flyTo, selectLift, toggleMenu };
+window.__twp = { S, camera, controls, flyTo, selectLift, toggleMenu, selectRun, startFlight };
 boot().catch(e => { console.error(e); status('Something went wrong loading the mountain. ' + e.message); });

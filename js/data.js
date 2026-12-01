@@ -15,7 +15,7 @@ export const CONFIG = {
   ],
   overpass: ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter'],
   trainsUrl: 'https://api-v3.amtraker.com/v3/trains',
-  weatherUrl: 'https://api.open-meteo.com/v1/forecast?latitude=39.865&longitude=-105.77&elevation=3200' +
+  weatherUrl: 'https://api.open-meteo.com/v1/forecast?latitude=39.886,39.861&longitude=-105.763,-105.777&elevation=2743,3676' +
     '&current=temperature_2m,apparent_temperature,snowfall,weather_code,cloud_cover,wind_speed_10m,wind_gusts_10m,is_day' +
     '&hourly=snow_depth&daily=snowfall_sum,sunrise,sunset&past_days=1&forecast_days=2' +
     '&temperature_unit=fahrenheit&wind_speed_unit=mph&precipitation_unit=inch&timezone=America%2FDenver',
@@ -183,10 +183,13 @@ export async function loadTrains() {
 /* ---------- live: weather ---------- */
 export async function loadWeather() {
   let d; try { d = await getJSON(CONFIG.api.weather); } catch (e) { d = await getJSON(CONFIG.weatherUrl); }
-  const c = d.current || {};
+  // two locations come back as an array: [base 9,000 ft, summit 12,060 ft]
+  const arr = Array.isArray(d) ? d : [d], base = arr[0], top = arr[arr.length - 1];
+  d = top; const c = d.current || {};
   let depth = null;
   if (d.hourly && d.hourly.snow_depth) { const now = Date.now(), times = d.hourly.time.map(t => +new Date(t)); let k = 0; for (let i = 0; i < times.length; i++) if (Math.abs(times[i] - now) < Math.abs(times[k] - now)) k = i; depth = d.hourly.snow_depth[k]; }
   return {
+    baseTemp: base.current ? base.current.temperature_2m : null, isDay: c.is_day,
     temp: c.temperature_2m, feels: c.apparent_temperature, code: c.weather_code, cloud: c.cloud_cover,
     wind: c.wind_speed_10m, gust: c.wind_gusts_10m, snowfall: c.snowfall,
     snow24: d.daily && d.daily.snowfall_sum ? d.daily.snowfall_sum[1] : null, depthIn: depth == null ? null : depth * 39.37
