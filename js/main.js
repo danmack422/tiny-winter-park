@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { MapControls } from 'three/addons/MapControls.js';
 import {
-  CONFIG, ORIGIN, WORLD, toXZ, toLL, llFrac, xzFrac, loadDEM, fakeDEM, loadImagery, loadOSM, parseOSM,
+  CONFIG, ORIGIN, WORLD, toXZ, toLL, llFrac, xzFrac, loadDEM, loadForest, fakeDEM, loadImagery, loadOSM, parseOSM,
   LIFT_INFO, matchLift, loadTrains, loadWeather, loadLiftStatus, WX, isSnowCode, mountainNow, fmtH, sunPosition
 } from './data.js';
 
@@ -18,6 +18,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'hi
 renderer.setPixelRatio(Math.min(devicePixelRatio, MOBILE ? 1.6 : 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.08;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 $('stage').appendChild(renderer.domElement);
 const scene = new THREE.Scene();
@@ -30,7 +31,7 @@ controls.maxPolarAngle = 1.22; controls.minDistance = 250; controls.maxDistance 
 controls.zoomSpeed = 1.2;
 addEventListener('resize', () => { camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
 
-const hemi = new THREE.HemisphereLight('#e4eeff', '#aeb8c6', 1.5); scene.add(hemi);
+const hemi = new THREE.HemisphereLight('#c7dcff', '#eef3fb', 1.25); scene.add(hemi); // sky above, snow bounce below
 const sun = new THREE.DirectionalLight('#fff4e0', 2.6);
 sun.castShadow = true;
 sun.shadow.mapSize.set(MOBILE ? 2048 : 4096, MOBILE ? 2048 : 4096);
@@ -55,6 +56,37 @@ const Y = e => (e - BASE_E) * EX;            // elevation (m) -> scene height
 const ground = (x, z) => Y(S.elev(x, z));
 const elevFt = y => Math.round((y / EX + BASE_E) * 3.28084);
 
+// snow detail for close-up ground: soft multi-scale noise, tiled in world space
+const detailTex = (() => {
+  const N = 256, cv = document.createElement('canvas'); cv.width = cv.height = N; const c = cv.getContext('2d'), d = c.createImageData(N, N);
+  const g = new Float32Array(N * N); for (const [cell, w] of [[64, .45], [32, .3], [16, .17], [8, .08]]) {
+    const R = N / cell, r = Array.from({ length: (R + 1) * (R + 1) }, () => rnd());
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+      const fx = x / cell, fy = y / cell, ix = fx | 0, iy = fy | 0, u = fx - ix, v = fy - iy, s = t => t * t * (3 - 2 * t);
+      const at = (i, j) => r[((j % R) * (R + 1)) + (i % R)];
+      g[y * N + x] += w * (at(ix, iy) * (1 - s(u)) * (1 - s(v)) + at(ix + 1, iy) * s(u) * (1 - s(v)) + at(ix, iy + 1) * (1 - s(u)) * s(v) + at(ix + 1, iy + 1) * s(u) * s(v));
+    }
+  }
+  for (let i = 0; i < N * N; i++) { const v = Math.round(g[i] * 255); d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
+  c.putImageData(d, 0, 0); const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+})();
+// terrain material: the painted map from afar; up close, forest floor turns to shaded snow and gets fine snow texture
+const terrainUniforms = { uForest: { value: null }, uDetail: { value: detailTex } };
+function terrainMaterial(tex, offset) {
+  const mat = new THREE.MeshLambertMaterial({ map: tex, polygonOffset: !!offset, polygonOffsetFactor: offset ? 3 : 0, polygonOffsetUnits: offset ? 3 : 0 });
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, terrainUniforms);
+    sh.vertexShader = 'varying vec3 vWPos;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = 'uniform sampler2D uForest; uniform sampler2D uDetail; varying vec3 vWPos;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+      float fd = distance(vWPos, cameraPosition);
+      float near = 1.0 - smoothstep(300.0, 1800.0, fd);
+      float fm = texture2D(uForest, vMapUv).a;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.70, 0.76, 0.85), fm * near);
+      float dn = texture2D(uDetail, vWPos.xz / 7.0).r * 0.55 + texture2D(uDetail, vWPos.xz / 37.0).r * 0.45;
+      diffuseColor.rgb *= mix(1.0, 0.9 + 0.17 * dn, near);`);
+  };
+  return mat;
+}
 function buildTerrain(tex) {
   const seg = Math.min(S.dem.W, S.dem.hires ? (MOBILE ? 480 : 1024) : (MOBILE ? 320 : 520));
   const g = new THREE.PlaneGeometry(WORLD.w, WORLD.d, seg, Math.round(seg * WORLD.d / WORLD.w));
@@ -62,103 +94,131 @@ function buildTerrain(tex) {
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) p.setY(i, ground(p.getX(i), p.getZ(i)));
   g.computeVertexNormals();
-  // polygon offset lets the close-up detail patch (flights) draw over the base mesh
-  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex, polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 3 }));
+  const m = new THREE.Mesh(g, terrainMaterial(tex, true));
   m.receiveShadow = true; m.name = 'terrain';
   scene.add(m);
-  // skirt so the model reads like a tabletop block
   const skirt = new THREE.Mesh(new THREE.BoxGeometry(WORLD.w, 400, WORLD.d), new THREE.MeshLambertMaterial({ color: '#b9c3cf' }));
   skirt.position.set(WORLD.x0 + WORLD.w / 2, -240, WORLD.z0 + WORLD.d / 2); scene.add(skirt);
 }
 
-/* ---------- stylized winter texture + forest mask ---------- */
+/* ---------- winter surface + forest ---------- */
 function buildSurface(imagery, osm) {
-  const W = imagery ? imagery.width : 2048, Hh = imagery ? imagery.height : Math.round(2048 * WORLD.d / WORLD.w);
-  const mask = document.createElement('canvas'); mask.width = W; mask.height = Hh;
-  const mc = mask.getContext('2d', { willReadFrequently: true });
-  const md = mc.createImageData(W, Hh);
-  const src = imagery ? imagery.getContext('2d').getImageData(0, 0, W, Hh).data : null;
-  const mPerPx = WORLD.w / W;
-  for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) {
-    const k = j * W + i, D = S.dem;
-    const e = D.h[Math.min(D.H - 1, (j / Hh * D.H) | 0) * D.W + Math.min(D.W - 1, (i / W * D.W) | 0)];
-    const x = WORLD.x0 + i / W * WORLD.w, z = WORLD.z0 + j / Hh * WORLD.d;
-    let forest;
-    if (src) {
-      const r = src[k * 4], gg = src[k * 4 + 1], b = src[k * 4 + 2], lum = .3 * r + .59 * gg + .11 * b;
-      forest = lum < CONFIG.forestLum && gg >= r * .85 && b < gg * 1.25;
-    } else {
-      const n = Math.sin(x * .003) * Math.cos(z * .0027) + .5 * Math.sin(x * .0011 + z * .0017);
-      forest = e < 3400 + n * 70;
+  const D = S.dem;
+  let W, Hh, alpha;
+  if (S.forestMask) { W = S.forestMask.W; Hh = S.forestMask.H; alpha = S.forestMask.a; }
+  else {
+    W = imagery ? imagery.width : 2048; Hh = imagery ? imagery.height : Math.round(2048 * WORLD.d / WORLD.w); alpha = new Uint8Array(W * Hh);
+    const src = imagery ? imagery.getContext('2d').getImageData(0, 0, W, Hh).data : null;
+    for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) {
+      const k = j * W + i, e = D.h[Math.min(D.H - 1, (j / Hh * D.H) | 0) * D.W + Math.min(D.W - 1, (i / W * D.W) | 0)];
+      let forest;
+      if (src) { const r = src[k * 4], gg = src[k * 4 + 1], b = src[k * 4 + 2], lum = .3 * r + .59 * gg + .11 * b; forest = lum < CONFIG.forestLum && gg >= r * .85 && b < gg * 1.25; }
+      else { const x = WORLD.x0 + i / W * WORLD.w, z = WORLD.z0 + j / Hh * WORLD.d, n = Math.sin(x * .003) * Math.cos(z * .0027) + .5 * Math.sin(x * .0011 + z * .0017); forest = e < 3400 + n * 70; }
+      alpha[k] = forest && e < 3480 ? 255 : 0;
     }
-    if (e > 3470) forest = false;
-    md.data[k * 4 + 3] = forest ? 255 : 0;
   }
+  const mPerPx = WORLD.w / W;
+  const mask = document.createElement('canvas'); mask.width = W; mask.height = Hh;
+  const mc = mask.getContext('2d'), md = mc.createImageData(W, Hh);
+  for (let k = 0; k < W * Hh; k++) md.data[k * 4 + 3] = alpha[k];
   mc.putImageData(md, 0, 0);
-  // soften the mask a touch
   const soft = document.createElement('canvas'); soft.width = W; soft.height = Hh;
-  const sc = soft.getContext('2d', { willReadFrequently: true }); sc.filter = `blur(${Math.max(1, 6 / mPerPx).toFixed(1)}px)`; sc.drawImage(mask, 0, 0);
-  // cut ski runs out of the forest
+  const sc = soft.getContext('2d', { willReadFrequently: true }); sc.filter = `blur(${Math.max(.6, 3 / mPerPx).toFixed(1)}px)`; sc.drawImage(mask, 0, 0);
+  // cut ski runs and lift lines out of the forest
   const toPx = ([lat, lon]) => { const [u, v] = llFrac(lat, lon); return [u * W, v * Hh]; };
   sc.filter = 'none'; sc.globalCompositeOperation = 'destination-out'; sc.lineCap = sc.lineJoin = 'round';
   for (const p of osm.pistes) {
     sc.beginPath(); p.pts.forEach((q, n) => { const [x, y] = toPx(q); n ? sc.lineTo(x, y) : sc.moveTo(x, y); });
-    if (p.area) { sc.closePath(); sc.fill(); } else { sc.lineWidth = 34 / mPerPx; sc.stroke(); }
+    if (p.area) { sc.closePath(); sc.fill(); } else { sc.lineWidth = 30 / mPerPx; sc.stroke(); }
   }
-  for (const l of osm.lifts) { sc.beginPath(); l.pts.forEach((q, n) => { const [x, y] = toPx(q); n ? sc.lineTo(x, y) : sc.moveTo(x, y); }); sc.lineWidth = 16 / mPerPx; sc.stroke(); }
+  for (const l of osm.lifts) { sc.beginPath(); l.pts.forEach((q, n) => { const [x, y] = toPx(q); n ? sc.lineTo(x, y) : sc.moveTo(x, y); }); sc.lineWidth = 14 / mPerPx; sc.stroke(); }
   sc.globalCompositeOperation = 'source-over';
   const mdata = sc.getImageData(0, 0, W, Hh).data;
   S.forestAt = (x, z) => { const [u, v] = xzFrac(x, z); if (u < 0 || v < 0 || u >= 1 || v >= 1) return 0; return mdata[(((v * Hh) | 0) * W + ((u * W) | 0)) * 4 + 3] / 255; };
-
-  // steep ground holds less snow: a 0..1 rock amount per elevation cell
-  const D = S.dem, rock = new Float32Array(D.W * D.H), cell = WORLD.w / D.W;
+  // slope: rock where snow can't stick, and soft shading in hollows
+  const rock = new Float32Array(D.W * D.H), cell = WORLD.w / D.W;
   for (let j = 1; j < D.H - 1; j++) for (let i = 1; i < D.W - 1; i++) {
     const gx = (D.h[j * D.W + i + 1] - D.h[j * D.W + i - 1]) / (2 * cell), gz = (D.h[(j + 1) * D.W + i] - D.h[(j - 1) * D.W + i]) / (2 * cell);
-    const deg = Math.atan(Math.hypot(gx, gz)) * 57.3; rock[j * D.W + i] = Math.max(0, Math.min(.85, (deg - 36) / 14));
+    const deg = Math.atan(Math.hypot(gx, gz)) * 57.3; rock[j * D.W + i] = Math.max(0, Math.min(.8, (deg - 38) / 16));
   }
-  // paint the winter surface
   const tex = document.createElement('canvas'); tex.width = W; tex.height = Hh;
-  const tc = tex.getContext('2d'); const td = tc.createImageData(W, Hh);
+  const tc = tex.getContext('2d'), td = tc.createImageData(W, Hh);
   for (let j = 0; j < Hh; j++) for (let i = 0; i < W; i++) {
-    const k = j * W + i, a = mdata[k * 4 + 3] / 255, n = hash(k) * .12 - .06;
-    let sr = 246, sg = 249, sb = 253;                   // snow
-    const rk = rock[Math.min(S.dem.H - 1, (j / Hh * S.dem.H) | 0) * S.dem.W + Math.min(S.dem.W - 1, (i / W * S.dem.W) | 0)];
-    if (rk > 0) { const n2 = hash(k * 7) * 30; sr += (128 + n2 - sr) * rk; sg += (122 + n2 - sg) * rk; sb += (116 + n2 - sb) * rk; } // wind-scoured rock
-    const fr = 34 + n * 120, fg = 72 + n * 150, fb = 52 + n * 100; // spruce
-    td.data[k * 4] = sr + (fr - sr) * a; td.data[k * 4 + 1] = sg + (fg - sg) * a; td.data[k * 4 + 2] = sb + (fb - sb) * a; td.data[k * 4 + 3] = 255;
+    const k = j * W + i, a = mdata[k * 4 + 3] / 255, n = hash(k) * .1 - .05;
+    let r = 244, g = 247, b = 251;                                        // snow
+    const rk = rock[Math.min(D.H - 1, (j / Hh * D.H) | 0) * D.W + Math.min(D.W - 1, (i / W * D.W) | 0)];
+    if (rk > 0) { const n2 = hash(k * 7) * 26; r += (118 + n2 - r) * rk; g += (112 + n2 - g) * rk; b += (106 + n2 - b) * rk; }
+    // from afar a forest reads as dark blue-green with snow between the crowns
+    const fr = 62 + n * 90, fg = 82 + n * 100, fb = 84 + n * 90;
+    td.data[k * 4] = r + (fr - r) * a; td.data[k * 4 + 1] = g + (fg - g) * a; td.data[k * 4 + 2] = b + (fb - b) * a; td.data[k * 4 + 3] = 255;
   }
   tc.putImageData(td, 0, 0);
-  // groomed corduroy + difficulty edging, Tiny SFO style
+  // faint run edging, like a trail map printed on the snow
   const COL = { novice: '#2e9e5b', easy: '#2e9e5b', intermediate: '#2c6be0', advanced: '#1b2433', expert: '#1b2433', freeride: '#d38b1d', extreme: '#d7262b' };
   tc.lineCap = tc.lineJoin = 'round';
   for (const p of osm.pistes) {
+    if (p.area) continue;
     tc.beginPath(); p.pts.forEach((q, n) => { const [x, y] = toPx(q); n ? tc.lineTo(x, y) : tc.moveTo(x, y); });
-    if (p.area) { tc.closePath(); tc.globalAlpha = .5; tc.strokeStyle = COL[p.diff] || COL.intermediate; tc.lineWidth = Math.max(1.5, 2.2 / mPerPx); tc.setLineDash([6 / mPerPx, 5 / mPerPx]); tc.stroke(); tc.setLineDash([]); }
-    else { tc.globalAlpha = .28; tc.strokeStyle = COL[p.diff] || COL.intermediate; tc.lineWidth = Math.max(1.5, 3 / mPerPx); tc.stroke(); }
-    tc.globalAlpha = 1;
+    tc.globalAlpha = .13; tc.strokeStyle = COL[p.diff] || COL.intermediate; tc.lineWidth = Math.max(1, 2.5 / mPerPx); tc.stroke(); tc.globalAlpha = 1;
   }
-  const t = new THREE.CanvasTexture(tex); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy(); t.generateMipmaps = true;
+  const t = new THREE.CanvasTexture(tex); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const ft = new THREE.CanvasTexture(soft); terrainUniforms.uForest.value = ft;
   return t;
 }
 
-/* ---------- trees ---------- */
-function buildTrees() {
-  const step = MOBILE ? 19 : 12, pos = [];
-  for (let z = WORLD.z0; z < WORLD.z1; z += step) for (let x = WORLD.x0; x < WORLD.x1; x += step) {
-    const jx = x + (rnd() - .5) * step, jz = z + (rnd() - .5) * step;
-    if (S.forestAt(jx, jz) > .55 && rnd() < .85) pos.push([jx, jz]);
+/* ---------- trees: layered, snow-loaded spruce ---------- */
+const spruceGeo = (() => {
+  // four drooping tiers and a trunk; vertex colours carry the snow on each tier's upper face
+  const pos = [], nor = [], col = [];
+  const dark = [.045, .09, .07], mid = [.1, .16, .13], snow = [.8, .84, .9];
+  const add = (geo, colorAt) => { const g = geo.toNonIndexed(), p = g.attributes.position, n = g.attributes.normal; for (let i = 0; i < p.count; i++) { pos.push(p.getX(i), p.getY(i), p.getZ(i)); nor.push(n.getX(i), n.getY(i), n.getZ(i)); col.push(...colorAt(p.getY(i), n.getY(i))); } };
+  const trunk = new THREE.CylinderGeometry(.03, .045, .22, 5); trunk.translate(0, .11, 0); add(trunk, () => [.18, .12, .08]);
+  const tiers = [[.1, .3, .25], [.27, .27, .21], [.43, .24, .17], [.58, .21, .13], [.72, .18, .09], [.84, .16, .05]];
+  for (const [y0, h, r] of tiers) {
+    const c = new THREE.ConeGeometry(r, h, 8, 2, false); c.translate(0, y0 + h / 2, 0);
+    add(c, (y, ny) => { if (ny < -.5) return dark; const f = (y - y0) / h; const s = Math.max(0, Math.min(1, (f - .25) / .5)); return [mid[0] + (snow[0] - mid[0]) * s * .85, mid[1] + (snow[1] - mid[1]) * s * .85, mid[2] + (snow[2] - mid[2]) * s * .85].map((v, i) => f < .2 ? dark[i] : v); });
   }
-  const cap = MOBILE ? 26000 : 70000; while (pos.length > cap) pos.splice((rnd() * pos.length) | 0, 1);
-  const geo = new THREE.ConeGeometry(.36, 1, 6); geo.translate(0, .5, 0);
-  const mesh = new THREE.InstancedMesh(geo, new THREE.MeshLambertMaterial({ color: '#ffffff' }), pos.length);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return g;
+})();
+const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
+function placeTree(mesh, i, x, z, seed, m, q, s, v, c) {
+  const h = 10 + hash(seed) * 14, w = .8 + hash(seed * 3) * .3;
+  q.setFromAxisAngle(up0, hash(seed * 5) * 6.28); s.set(h * w, h, h * w); v.set(x, ground(x, z) - .5, z);
+  m.compose(v, q, s); mesh.setMatrixAt(i, m);
+  const k = .82 + hash(seed * 7) * .3; c.setRGB(k, k * (.97 + hash(seed * 11) * .06), k); mesh.setColorAt(i, c);
+}
+const up0 = new THREE.Vector3(0, 1, 0);
+function buildTrees() {
+  // the whole mountain, sparse enough for a phone
+  const step = MOBILE ? 17 : 11, pos = [];
+  for (let z = WORLD.z0; z < WORLD.z1; z += step) for (let x = WORLD.x0; x < WORLD.x1; x += step) {
+    const sd = ((x * 73856093) ^ (z * 19349663)) | 0, jx = x + (hash(sd) - .5) * step, jz = z + (hash(sd + 1) - .5) * step;
+    if (S.forestAt(jx, jz) > .5) pos.push([jx, jz, sd]);
+  }
+  const cap = MOBILE ? 60000 : 150000; while (pos.length > cap) pos.splice((rnd() * pos.length) | 0, 1);
+  const mesh = new THREE.InstancedMesh(spruceGeo, treeMat, pos.length);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), c = new THREE.Color();
-  pos.forEach(([x, z], i) => {
-    const h = 14 + rnd() * 12; s.set(h, h, h); v.set(x, ground(x, z) - 1, z);
-    m.compose(v, q, s); mesh.setMatrixAt(i, m);
-    c.setHSL(.37 + rnd() * .06, .32 + rnd() * .14, .09 + rnd() * .07); mesh.setColorAt(i, c);
-  });
-  mesh.castShadow = !MOBILE; mesh.receiveShadow = false;
-  scene.add(mesh);
+  pos.forEach(([x, z, sd], i) => placeTree(mesh, i, x, z, sd, m, q, s, v, c));
+  mesh.castShadow = !MOBILE; scene.add(mesh); S.trees = mesh;
+  // a dense stand that follows the camera when it's close to the ground
+  S.nearTrees = new THREE.InstancedMesh(spruceGeo, treeMat, MOBILE ? 12000 : 26000); S.nearTrees.count = 0; S.nearTrees.castShadow = !MOBILE; S.nearTrees.frustumCulled = false; scene.add(S.nearTrees);
+}
+function updateNearTrees(cx, cz, force) {
+  const nt = S.nearTrees; if (!nt) return;
+  if (!force && S.nearAt && Math.hypot(cx - S.nearAt[0], cz - S.nearAt[1]) < 150) return;
+  S.nearAt = [cx, cz];
+  const R = MOBILE ? 380 : 600, cap = nt.instanceMatrix.count, step = Math.max(4.2, Math.sqrt(Math.PI * R * R * .62 / cap)), m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), v = new THREE.Vector3(), c = new THREE.Color();
+  let n = 0;
+  const gx0 = Math.floor((cx - R) / step), gx1 = Math.ceil((cx + R) / step), gz0 = Math.floor((cz - R) / step), gz1 = Math.ceil((cz + R) / step);
+  for (let gz = gz0; gz <= gz1 && n < nt.instanceMatrix.count; gz++) for (let gx = gx0; gx <= gx1 && n < nt.instanceMatrix.count; gx++) {
+    const sd = (gx * 92821 + gz * 68917) | 0, x = gx * step + (hash(sd) - .5) * step * .9, z = gz * step + (hash(sd + 9) - .5) * step * .9;
+    if ((x - cx) ** 2 + (z - cz) ** 2 > R * R) continue;
+    const f = S.forestAt(x, z); if (f < .55 || hash(sd + 3) > .9) continue;
+    placeTree(nt, n++, x, z, sd + 101, m, q, s, v, c);
+  }
+  nt.count = n; nt.instanceMatrix.needsUpdate = true; if (nt.instanceColor) nt.instanceColor.needsUpdate = true;
 }
 
 /* ---------- lifts ---------- */
@@ -465,14 +525,14 @@ function updateSky(now) {
   sun.target.position.copy(controls.target);
   const day = THREE.MathUtils.smoothstep(el, -0.1, 0.12), dusk = Math.max(0, 1 - Math.abs(el - 0.02) / 0.14);
   const cloud = S.weather ? (S.weather.cloud || 0) / 100 : .2;
-  sun.intensity = 2.8 * day * (1 - cloud * .55);
+  sun.intensity = 3.1 * day * (1 - cloud * .55);
   sun.color.set('#fff4e0').lerp(new THREE.Color('#ffb070'), dusk * .7);
-  hemi.intensity = .3 + 1.3 * day; hemi.color.set(day > .5 ? '#dbe8ff' : '#8ea4d6');
+  hemi.intensity = .25 + 1.05 * day; hemi.color.set(day > .5 ? '#c7dcff' : '#7f95c8');
   const bg = skyNight.clone().lerp(skyDay, day).lerp(skyDusk, dusk * .45);
   if (cloud > .6 && day > .5) bg.lerp(new THREE.Color('#d6dce3'), (cloud - .6) * 1.5);
   scene.background.copy(bg); scene.fog.color.copy(bg);
   const fogNear = S.weather && [45, 48].includes(S.weather.code) ? 1500 : isSnowCode(S.weather?.code) ? 4000 : 7000;
-  scene.fog.near = S.flight ? 900 : fogNear; scene.fog.far = S.flight ? 7000 : fogNear + 10000;
+
   const night = 1 - day;
   if (S.windowMat) S.windowMat.emissive.set('#ffb44a').multiplyScalar(night * .55);
   carMat.emissive.set('#ffd27a').multiplyScalar(night * .35);
@@ -575,6 +635,11 @@ function frame(now) {
     snow.position.set(tx, ty, tz); snowGeo.attributes.position.needsUpdate = true;
   }
   if (S.flight) flightStep(dt); else controls.update();
+  { const cd = camera.position.distanceTo(controls.target), low = S.flight || cd < 2600;
+    if (S.nearTrees) { S.nearTrees.visible = low; if (low) updateNearTrees(S.flight ? camera.position.x : controls.target.x, S.flight ? camera.position.z : controls.target.z); }
+    // aerial perspective: distant ridges fade into blue haze, more so in poor weather
+    const hz = S.weather && [45, 48].includes(S.weather.code) ? .35 : isSnowCode(S.weather?.code) ? .6 : 1;
+    scene.fog.near = (S.flight ? 600 : cd * .7) * hz; scene.fog.far = (S.flight ? 9000 : cd * 3.2 + 6000) * hz; }
   renderer.render(scene, camera);
   placeLabels();
   requestAnimationFrame(frame);
@@ -663,7 +728,7 @@ function updatePatch(cx, cz) {
   if (!S.patch) {
     const g = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG); g.rotateX(-Math.PI / 2);
     const t = scene.getObjectByName('terrain');
-    S.patch = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: t.material.map })); S.patch.receiveShadow = true; S.patch.frustumCulled = false; scene.add(S.patch);
+    S.patch = new THREE.Mesh(g, terrainMaterial(t.material.map, false)); S.patch.receiveShadow = true; S.patch.frustumCulled = false; scene.add(S.patch);
     S.patchAt = null;
   }
   if (S.patch.material.map !== scene.getObjectByName('terrain').material.map) S.patch.material.map = scene.getObjectByName('terrain').material.map;
@@ -789,7 +854,8 @@ async function boot() {
   let dem = await withTimeout(demP, 30000, null); if (!dem) { dem = fakeDEM(); S.demo = true; }
   S.dem = dem; S.elev = makeSampler(dem);
   status('Painting the snow…');
-  S.imagery = dem.real ? await withTimeout(imgP, 25000, null) : null;
+  if (dem.hires) { try { S.forestMask = await loadForest(); } catch (e) { console.info('no baked forest map yet'); } }
+  S.imagery = dem.real && !S.forestMask ? await withTimeout(imgP, 25000, null) : null;
   await new Promise(r => setTimeout(r, 20));
   // show the mountain right away; lifts and runs are added when the map data arrives
   buildTerrain(buildSurface(S.imagery, { lifts: [], pistes: [], rails: [], buildings: [], pois: [] }));
@@ -816,7 +882,7 @@ async function boot() {
 }
 function addMapLayer(osm) {
   const t = scene.getObjectByName('terrain'), tex = buildSurface(S.imagery, osm);
-  t.material.map.dispose(); t.material.map = tex; t.material.needsUpdate = true;
+  t.material.map.dispose(); t.material.map = tex; t.material.needsUpdate = true; if (S.patch) { S.patch.material.map = tex; S.patch.material.needsUpdate = true; }
   buildTrees(); buildLifts(osm); buildPistes(osm); buildGroomers(); buildBuildings(osm); buildRail(osm);
   for (const l of S.lifts) if (l.name && !l.surface) addLabel(l.name, 'lift', l.top.clone().setY(l.top.y + 18), () => selectLift(l)).lift = l;
   for (const p of osm.pois) { const [x, z] = toXZ(p.lat, p.lon); const y = ground(x, z); addLabel(p.kind === 'peak' ? `${p.name}${p.ele ? ' · ' + Math.round(p.ele * 3.28084).toLocaleString() + ' ft' : ''}` : p.name, p.kind === 'peak' ? 'peak' : 'food', new THREE.Vector3(x, y + 14, z)); }

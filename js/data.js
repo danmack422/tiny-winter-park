@@ -85,6 +85,15 @@ async function loadHiresDEM() {
   for (let i = 0; i < W * H; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
   return { W, H, h, real: true, hires: true, meta };
 }
+// Forest mask baked by the GitHub job from aerial imagery, aligned with the elevation grid.
+export async function loadForest() {
+  const im = await loadImg('/terrain/winter-park-forest.png', 30000);
+  const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height;
+  const c = cv.getContext('2d', { willReadFrequently: true }); c.drawImage(im, 0, 0);
+  const px = c.getImageData(0, 0, im.width, im.height).data, a = new Uint8Array(im.width * im.height);
+  for (let i = 0; i < a.length; i++) a[i] = px[i * 4];
+  return { W: im.width, H: im.height, a };
+}
 export async function loadDEM() {
   try { return await loadHiresDEM(); } catch (e) { console.info('using standard terrain:', e.message); }
   const cv = await mosaic(CONFIG.demUrl, CONFIG.demZoom, 1024);
@@ -118,6 +127,7 @@ export async function loadImagery(maxPx = 4096) {
 /* ---------- OpenStreetMap ---------- */
 const OSM_KEY = 'twp-osm-v2';
 export async function loadOSM() {
+  try { const r = await fetch('/terrain/winter-park-osm.json'); if (r.ok && /json/.test(r.headers.get('content-type') || '')) { const j = await r.json(); if (j.elements && j.elements.length) return j; } } catch (e) {}
   try { const c = JSON.parse(localStorage.getItem(OSM_KEY) || 'null'); if (c && Date.now() - c.t < 864e5) return c.d; } catch (e) {}
   const save = d => { try { localStorage.setItem(OSM_KEY, JSON.stringify({ t: Date.now(), d })); } catch (e) {} return d; };
   try { return save(await getJSON(CONFIG.api.osm, 40000)); } catch (e) { console.warn('backend osm unavailable, going direct', e.message); }
