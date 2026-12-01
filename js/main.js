@@ -56,13 +56,14 @@ const ground = (x, z) => Y(S.elev(x, z));
 const elevFt = y => Math.round((y / EX + BASE_E) * 3.28084);
 
 function buildTerrain(tex) {
-  const seg = Math.min(S.dem.W, MOBILE ? 320 : 520);
+  const seg = Math.min(S.dem.W, S.dem.hires ? (MOBILE ? 480 : 1024) : (MOBILE ? 320 : 520));
   const g = new THREE.PlaneGeometry(WORLD.w, WORLD.d, seg, Math.round(seg * WORLD.d / WORLD.w));
   g.rotateX(-Math.PI / 2); g.translate(WORLD.x0 + WORLD.w / 2, 0, WORLD.z0 + WORLD.d / 2);
   const p = g.attributes.position;
   for (let i = 0; i < p.count; i++) p.setY(i, ground(p.getX(i), p.getZ(i)));
   g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex }));
+  // polygon offset lets the close-up detail patch (flights) draw over the base mesh
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: tex, polygonOffset: true, polygonOffsetFactor: 3, polygonOffsetUnits: 3 }));
   m.receiveShadow = true; m.name = 'terrain';
   scene.add(m);
   // skirt so the model reads like a tabletop block
@@ -530,7 +531,7 @@ function frame(now) {
       pathAt(sk.p, Math.min(sk.s + 6, sk.p.len), p5);
       const dx = p5.x - p4.x, dz = p5.z - p4.z, m = Math.hypot(dx, dz) || 1, w = Math.sin(sk.s * .045 + sk.ph) * sk.w;
       p4.x += -dz / m * w; p4.z += dx / m * w; p4.y = ground(p4.x, p4.z) + 2.2;
-      q4.identity(); s4.set(3.2, 3, 3.2); m4.compose(p4, q4, s4); S.skierMesh.setMatrixAt(k, m4); k++;
+      q4.identity(); if (S.flight) s4.set(.9, 1.7, .9); else s4.set(3.2, 3, 3.2); m4.compose(p4, q4, s4); S.skierMesh.setMatrixAt(k, m4); k++;
       if (k >= S.skierCap) break;
     }
     S.skierMesh.count = k; S.skierMesh.instanceMatrix.needsUpdate = true;
@@ -651,10 +652,29 @@ function startFlight(r) {
 function endFlight() {
   const f = S.flight; if (!f) return; S.flight = null;
   S.labelsOn = f.labels; controls.enabled = true; camera.near = 20; camera.updateProjectionMatrix();
-  document.body.classList.remove('flying'); $('flyHud').hidden = true;
+  document.body.classList.remove('flying'); $('flyHud').hidden = true; if (S.patch) S.patch.visible = false;
   const end = f.curve.getPointAt(1); controls.target.copy(end);
   camera.position.copy(end).add(new THREE.Vector3(600, 900, -900));
   selectRun(f.r);
+}
+// a fine terrain patch that follows the camera while flying, so close-up ground shows full detail
+function updatePatch(cx, cz) {
+  const SIZE = 1800, SEG = MOBILE ? 240 : 420;
+  if (!S.patch) {
+    const g = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG); g.rotateX(-Math.PI / 2);
+    const t = scene.getObjectByName('terrain');
+    S.patch = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ map: t.material.map })); S.patch.receiveShadow = true; S.patch.frustumCulled = false; scene.add(S.patch);
+    S.patchAt = null;
+  }
+  if (S.patch.material.map !== scene.getObjectByName('terrain').material.map) S.patch.material.map = scene.getObjectByName('terrain').material.map;
+  if (S.patchAt && Math.hypot(cx - S.patchAt[0], cz - S.patchAt[1]) < SIZE * .22) return;
+  S.patchAt = [cx, cz];
+  const g = S.patch.geometry, p = g.attributes.position, uv = g.attributes.uv, base = g.userData.base || (g.userData.base = p.array.slice());
+  for (let i = 0; i < p.count; i++) {
+    const x = base[i * 3] + cx, z = base[i * 3 + 2] + cz;
+    p.setXYZ(i, x, ground(x, z), z); uv.setXY(i, (x - WORLD.x0) / WORLD.w, 1 - (z - WORLD.z0) / WORLD.d);
+  }
+  p.needsUpdate = uv.needsUpdate = true; g.computeVertexNormals(); g.computeBoundingSphere();
 }
 const fv = new THREE.Vector3(), fl = new THREE.Vector3(), fside = new THREE.Vector3();
 function flightStep(dt) {
@@ -668,7 +688,7 @@ function flightStep(dt) {
     return;
   }
   // the run: ease in, cruise, ease out, dropping from the tee view to skier height over the first stretch
-  const cruise = 30, v = cruise * Math.min(1, .25 + f.s / 120) * Math.min(1, .35 + (f.len - f.s) / 160);
+  const cruise = 46, v = cruise * Math.min(1, .25 + f.s / 120) * Math.min(1, .35 + (f.len - f.s) / 160);
   f.s = Math.min(f.len, f.s + v * dt);
   const u = f.s / f.len, pos = f.curve.getPointAt(u, fv), tan = f.curve.getTangentAt(u);
   fside.set(-tan.z, 0, tan.x).normalize();
@@ -679,6 +699,7 @@ function flightStep(dt) {
   const back = 260 * drop;
   if (S.snowOn && snow.visible) snow.position.set(x, gy, z);
   camera.position.set(x - tan.x * back, gy + h, z - tan.z * back);
+  updatePatch(x, z); S.patch.visible = true;
   const ahead = f.curve.getPointAt(Math.min(1, u + 70 / f.len), fl); ahead.y = ground(ahead.x, ahead.z) + 2;
   camera.lookAt(ahead.lerp(pos, drop * .6));
   $('flyAlt').textContent = Math.round((ground(x, z) / EX + BASE_E) * 3.28084).toLocaleString() + ' ft';

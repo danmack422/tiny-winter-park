@@ -73,7 +73,20 @@ export function llFrac(lat, lon) {
 }
 export const xzFrac = (x, z) => { const [lat, lon] = toLL(x, z); return llFrac(lat, lon); };
 
+// High-resolution USGS 3DEP terrain built into the site by the GitHub job (scripts/build_terrain.py).
+async function loadHiresDEM() {
+  const r = await fetch('/terrain/winter-park-dem.json', { cache: 'no-cache' });
+  if (!r.ok || !/json/.test(r.headers.get('content-type') || '')) throw new Error('no hi-res terrain yet');
+  const meta = await r.json();
+  const im = await loadImg('/terrain/winter-park-dem.png', 60000);
+  const cv = document.createElement('canvas'); cv.width = im.width; cv.height = im.height;
+  const c = cv.getContext('2d', { willReadFrequently: true }); c.drawImage(im, 0, 0);
+  const W = im.width, H = im.height, px = c.getImageData(0, 0, W, H).data, h = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) h[i] = px[i * 4] * 256 + px[i * 4 + 1] + px[i * 4 + 2] / 256 - 32768;
+  return { W, H, h, real: true, hires: true, meta };
+}
 export async function loadDEM() {
+  try { return await loadHiresDEM(); } catch (e) { console.info('using standard terrain:', e.message); }
   const cv = await mosaic(CONFIG.demUrl, CONFIG.demZoom, 1024);
   const { width: W, height: H } = cv, px = cv.getContext('2d').getImageData(0, 0, W, H).data;
   const h = new Float32Array(W * H);
