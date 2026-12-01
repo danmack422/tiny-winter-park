@@ -58,8 +58,9 @@ def main():
     a = np.asarray(img.resize((W, H), Image.LANCZOS)).astype('float32')
     r, g, b = a[..., 0], a[..., 1], a[..., 2]
     lum = .3 * r + .59 * g + .11 * b
-    # conifer canopy in summer aerials: dark and green-leaning; deep shadow inside the canopy counts too
-    forest = ((lum < 95) & (g >= r * .85) & (b < g * 1.3)) | ((lum < 60) & (g >= r * .8))
+    # conifer canopy in these summer aerials is dark and green-leaning; grassy runs and meadows are brighter.
+    # 68 sits just under the photo's median brightness and separates runs from forest cleanly (checked by eye).
+    forest = (lum < 68) & (g >= r * .85)
     m = Image.fromarray((forest * 255).astype('uint8')).filter(ImageFilter.MedianFilter(5))
     m.save(OUT + '/winter-park-forest.png', optimize=True)
     print('forest share', float(np.asarray(m).mean() / 255))
