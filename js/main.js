@@ -675,6 +675,32 @@ function buildRuns() {
     .sort((a, b) => diffOf(a.diff)[3] - diffOf(b.diff)[3] || a.name.localeCompare(b.name));
   $('runsBtn').hidden = !S.runs.length;
 }
+// cinematic flyovers rendered offline (render/publish.py) and listed in /renders/index.json
+let FILMS = {};
+fetch('/renders/index.json', { cache: 'no-cache' }).then(r => r.ok && /json/.test(r.headers.get('content-type') || '') ? r.json() : {}).then(j => { FILMS = j || {}; if (!$('runs').hidden) renderRuns(); }).catch(() => {});
+const filmFor = r => FILMS[r.name] || null;
+async function playFilm(r) {
+  const meta = await (await fetch(filmFor(r), { cache: 'no-cache' })).json();
+  closeCard(); toggleRuns(false); toggleMenu(false);
+  const v = $('filmVid'); v.src = meta.video; v.poster = meta.poster || ''; v.currentTime = 0;
+  S.film = { meta, r }; $('film').hidden = false; document.body.classList.add('filming');
+  $('flyName').textContent = r.name; $('flyHud').hidden = false;
+  v.play().catch(() => { v.controls = true; });
+  const tick = () => {
+    if (!S.film) return;
+    const tr = meta.track || [], t = v.currentTime; let k = 0; while (k < tr.length - 1 && tr[k + 1][0] <= t) k++;
+    if (tr[k]) { $('flyAlt').textContent = tr[k][2].toLocaleString() + ' ft'; $('flyDist').textContent = miles(tr[k][1]); }
+    $('flyBar').style.width = (v.duration ? v.currentTime / v.duration * 100 : 0).toFixed(1) + '%';
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+  v.onended = () => endFilm();
+}
+function endFilm() {
+  if (!S.film) return; const r = S.film.r; S.film = null;
+  const v = $('filmVid'); v.pause(); v.removeAttribute('src'); v.load();
+  $('film').hidden = true; $('flyHud').hidden = true; document.body.classList.remove('filming'); selectRun(r);
+}
 const liveRun = r => S.trails ? S.trails.find(t => (t.name || '').toLowerCase() === r.name.toLowerCase()) : null;
 const miles = m => m * 3.28084 >= 5280 * .19 ? (m / 1609.34).toFixed(1) + ' mi' : Math.round(m * 3.28084).toLocaleString() + ' ft';
 function renderRuns() {
@@ -683,7 +709,7 @@ function renderRuns() {
   $('runsCount').textContent = S.runs.length;
   $('runsList').innerHTML = list.map(r => {
     const lv = liveRun(r), st = lv ? (lv.status === 'open' ? (lv.groomed ? 'Open · groomed' : 'Open') : esc(lv.status ? lv.status[0].toUpperCase() + lv.status.slice(1) : '')) : '';
-    return `<button class="run${S.runSel === r ? ' on' : ''}" data-run="${esc(r.name)}">${diffIcon(r.diff)}<span><b>${esc(r.name)}</b><small>${diffOf(r.diff)[0]} · starts at ${r.startFt.toLocaleString()} ft${st ? ' · ' + st : ''}</small></span></button>`;
+    return `<button class="run${S.runSel === r ? ' on' : ''}" data-run="${esc(r.name)}">${diffIcon(r.diff)}<span><b>${esc(r.name)}${filmFor(r) ? ' <i class="filmtag">Flyover</i>' : ''}</b><small>${diffOf(r.diff)[0]} · starts at ${r.startFt.toLocaleString()} ft${st ? ' · ' + st : ''}</small></span></button>`;
   }).join('') || '<p class="fine">No runs match.</p>';
   $('runsList').querySelectorAll('[data-run]').forEach(b => b.onclick = () => { selectRun(S.runs.find(r => r.name === b.dataset.run)); if (MOBILE) toggleRuns(false); });
 }
@@ -703,8 +729,9 @@ function selectRun(r) {
   const lv = liveRun(r), drop = r.startFt - r.endFt;
   openCard(`<h2>${diffIcon(r.diff, 20)} ${esc(r.name)}</h2><p class="sub">${diffOf(r.diff)[0]}${lv ? ` · ${esc(lv.status)}${lv.groomed ? ', groomed' : ''} <span class="tag">live</span>` : ''}</p>
    <dl><dt>Starts at</dt><dd>${r.startFt.toLocaleString()} ft</dd><dt>Vertical</dt><dd>${drop.toLocaleString()} ft</dd><dt>Length</dt><dd>${miles(r.len)}</dd></dl>
-   <button class="cta" id="flyRun">Fly this run</button>`);
+   ${filmFor(r) ? '<button class="cta" id="watchRun">Watch the flyover</button><button class="cta2" id="flyRun">Fly it live</button>' : '<button class="cta" id="flyRun">Fly this run</button>'}`);
   $('flyRun').onclick = () => startFlight(r);
+  if ($('watchRun')) $('watchRun').onclick = () => playFilm(r);
   if (!$('runs').hidden) renderRuns();
 }
 function startFlight(r) {
@@ -776,7 +803,7 @@ function flightStep(dt) {
 $('runsBtn').onclick = () => toggleRuns($('runs').hidden);
 $('runsClose').onclick = () => toggleRuns(false);
 $('runSearch').oninput = renderRuns;
-$('flyExit').onclick = endFlight;
+$('flyExit').onclick = () => S.film ? endFilm() : endFlight();
 
 /* ---------- HUD + menu ---------- */
 function updateHud() {
@@ -889,5 +916,5 @@ function addMapLayer(osm) {
   buildRuns();
   T = mountainNow(); warmSkiers(); groomFromFeed(); updateHud();
 }
-window.__twp = { S, camera, controls, flyTo, selectLift, toggleMenu, selectRun, startFlight };
+window.__twp = { S, camera, controls, flyTo, selectLift, toggleMenu, selectRun, startFlight, playFilm };
 boot().catch(e => { console.error(e); status('Something went wrong loading the mountain. ' + e.message); });

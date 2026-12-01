@@ -379,7 +379,14 @@ os.makedirs(OUTDIR, exist_ok=True)
 sc.render.image_settings.file_format = 'JPEG'; sc.render.image_settings.quality = 90
 total_frames = int(RUN_LEN / args.speed * args.fps)
 print('frames for the whole run:', total_frames)
-json.dump({'run': args.run, 'length_m': RUN_LEN, 'frames': total_frames, 'fps': args.fps, 'speed': args.speed}, open(f'{OUTDIR}/info.json', 'w'))
+# a track the site uses to show live altitude and distance while the video plays (every 0.25 s)
+track = []
+t = 0.0
+while t * args.speed <= RUN_LEN:
+    p = at(t * args.speed); track.append([round(t, 2), round(t * args.speed, 1), round((z_at_xy(*p) + Z0) * 3.28084)]); t += .25
+json.dump({'run': args.run, 'length_m': RUN_LEN, 'frames': total_frames, 'fps': args.fps, 'speed': args.speed,
+           'top_ft': round((z_at_xy(*R[0]) + Z0) * 3.28084), 'bottom_ft': round((z_at_xy(*R[-1]) + Z0) * 3.28084), 'track': track},
+          open(f'{OUTDIR}/info.json', 'w'))
 if args.mode == 'stills':
     for k, frac in enumerate([.02, .25, .5, .8]):
         place(frac * RUN_LEN); sc.render.filepath = f'{OUTDIR}/still_{k + 1}.jpg'
